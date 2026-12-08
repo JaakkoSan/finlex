@@ -8,6 +8,8 @@ import { HVA_FEEDS, feedItems, dropContacts, itemText } from "../src/tiedotteet.
 import { menCacheTtl, menSearchTerms, menQueryMatch, parseStatement } from "../src/men.js";
 import { readFileSync } from "node:fs";
 import { walkList } from "../src/finlex.js";
+import { TULOSSKEEMAT } from "../src/skeemat.js";
+import { tarkista } from "./skeematarkistin.mjs";
 
 const env = {};
 let id = 0;
@@ -25,7 +27,7 @@ async function rpc(method, params) {
 async function tool(name, args) {
   const r = await rpc("tools/call", { name, arguments: args });
   const text = r.result.content.map((c) => c.text).join("\n");
-  return { isError: !!r.result.isError, text };
+  return { isError: !!r.result.isError, text, structuredContent: r.result.structuredContent };
 }
 
 function check(cond, label) {
@@ -397,5 +399,27 @@ check(menCacheTtl([], 30 * 86400) === 3600 && menCacheTtl(null, 86400) === 3600 
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
   const idx = readFileSync(new URL("../src/index.js", import.meta.url), "utf8").match(/SERVER_INFO = \{ name: "finlex", version: "([^"]+)" \}/)?.[1];
-  check(pkg === "1.16.5" && lock.version === pkg && lock.packages?.[""]?.version === pkg && idx === pkg && init.result?.serverInfo?.version === pkg, `versio ${pkg} kolmessa paikassa`);
+  check(pkg === "1.17.0" && lock.version === pkg && lock.packages?.[""]?.version === pkg && idx === pkg && init.result?.serverInfo?.version === pkg, `versio ${pkg} kolmessa paikassa`);
+}
+
+// Rakenteinen tulos (v1.17.0): outputSchema kaikilla työkaluilla ja oikean Finlexin vastaukset skeeman mukaisia.
+{
+  const lista = (await rpc("tools/list", {})).result.tools;
+  check(lista.length > 0 && lista.every((t) => t.outputSchema?.type === "object" && Array.isArray(t.outputSchema.oneOf)), `outputSchema kaikilla ${lista.length} työkalulla`);
+  const tapaukset = [
+    ["hae_saadoksia", { otsikko: "arvonlisävero" }],
+    ["saados_tiedot", { vuosi: 1993, numero: "1501" }],
+    ["hae_pykala", { vuosi: 1993, numero: "1501", pykala: "1" }],
+    ["etsi_saadoksesta", { vuosi: 1993, numero: "1501", hakusana: "vähennys" }],
+    ["hae_hallituksen_esityksia", { otsikko: "arvonlisävero" }],
+    ["hae_saadoksia", {}],
+  ];
+  for (const [nimi, args] of tapaukset) {
+    const r = await tool(nimi, args);
+    const s = r.structuredContent;
+    const v = s ? tarkista(TULOSSKEEMAT[nimi], s) : ["ei rakennetta"];
+    check(!!s && v.length === 0 && JSON.stringify(s).length <= 60_000, `${nimi} ${JSON.stringify(args)}: structuredContent skeeman mukainen ja enintään 60 000 merkkiä ${v.slice(0, 2)}`);
+    if (s && !s.virhe) check(!!s.lahde?.nimi && !!s.lahde?.linkki && !!s.lahde?.haettu, `${nimi}: lähde {nimi, linkki, haettu}`);
+    if (s?.virhe) check(r.isError && s.virhe.viesti === r.text, `${nimi}: virheen viesti on sama kuin teksti`);
+  }
 }

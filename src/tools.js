@@ -16,6 +16,7 @@ import {
   FinlexError,
 } from "./finlex.js";
 import { parseXml } from "./xml.js";
+import { TULOSSKEEMAT, sovita, mahduta } from "./skeemat.js";
 import {
   PROPOSAL_INDEX_VERSION,
   buildProposalIndex,
@@ -633,10 +634,24 @@ for (const t of TOOLS) {
 
 // ---------- Apufunktiot ----------
 
-class UserError extends Error {}
+class UserError extends Error {
+  /** koodi: syote | ei_loydy | raja | lahde; ilman koodia se päätellään viestistä. */
+  constructor(message, koodi) {
+    super(message);
+    this.koodi = koodi ?? virheKoodi(message);
+  }
+}
 
+function virheKoodi(viesti) {
+  const t = String(viesti);
+  if (/ei löytynyt|ei löydy|ei ole olemassa|ei ole lainkaan|ei tunnistettu|ei ole Finlexin|on Finlexin avoimessa datassa vain otsikko|ei ole tekstiä Eduskunnan|ei ole liitteitä|ei ole äänestyksiä|Lausuntoja ei ole|Asiakirjaa \d+ ei ole|Versiota \d+ ei ole|ei ole asiakirjoja|ei ole \d+ (osaa|versiota)|Tekstissä on \d+ osaa|Päivänä .* ei ole Finlexissä/i.test(t)) return "ei_loydy";
+  if (/ei saatu|ei voitu tulkita|ei vastannut|ei onnistu|torjuvat automaattiset haut/i.test(t)) return "lahde";
+  return "syote";
+}
 // Odottamattoman poikkeuksen tilalla näytettävä teksti (sama kuin yhteisessä rungossa).
 const YLEINEN_VIRHE = "Haku epäonnistui. Yritä hetken päästä uudelleen.";
+
+for (const t of TOOLS) t.outputSchema = TULOSSKEEMAT[t.name];
 
 function asYear(v) {
   const n = Number(v);
@@ -841,6 +856,30 @@ function header(s) {
   return lines.join("\n");
 }
 
+/** header(s) rakenteisena: linkki, tunnus, otsikko, tiedot ja huomautukset. */
+function saadosKehys(s) {
+  const { meta, year, number, lang, original, fellBack } = s;
+  const huomautukset = [];
+  if (meta.isInForce === false) huomautukset.push("VOIMASSAOLO: säädös EI ole voimassa (Finlexin merkintä).");
+  if (!original && s.future.size) {
+    huomautukset.push(`HUOM: säädökseen on tehty muutoksia, jotka eivät ole vielä voimassa: ${[...s.future].map(([id, d]) => `${id} (voimaan ${d})`).join(", ")}.`);
+  }
+  return {
+    linkki: webUrl(year, number, lang, original),
+    tunnus: meta.docNumber ?? `${number}/${year}`,
+    otsikko: meta.title ?? null,
+    tiedot: [
+      ["Teksti", original ? "alkuperäinen" : "ajantasainen"],
+      ["Syy", original && fellBack ? "Finlexissä ei ole tälle säädökselle ajantasaistettua versiota." : null],
+      ["Viimeisin huomioitu muutos", original ? null : versionTokenToId(meta.versionNumber)],
+      ["Ajantasaistuspäivä", original ? null : fmtDate(meta.dateConsolidated)],
+      ["Kieli", lang],
+      ["ELI", meta.eliExpression ?? meta.eliWork],
+    ],
+    huomautukset,
+  };
+}
+
 function clip(text) {
   if (text.length <= MAX_OUTPUT) return text;
   return (
@@ -849,9 +888,102 @@ function clip(text) {
   );
 }
 
+// ---------- Rakenteisen tuloksen apurit ----------
+// Työkalut kirjoittavat rakenteisen kopion rak.data-kenttään; tekstitulosteen muodostus ei muutu.
+
+const LAHTEET = {
+  hae_saadoksia: ["Finlex, ajantasainen lainsäädäntö (oikeusministeriö)", "https://www.finlex.fi/fi/lainsaadanto/"],
+  saados_tiedot: ["Finlex, ajantasainen lainsäädäntö (oikeusministeriö)", "https://www.finlex.fi/fi/lainsaadanto/"],
+  hae_pykala: ["Finlex, ajantasainen lainsäädäntö (oikeusministeriö)", "https://www.finlex.fi/fi/lainsaadanto/"],
+  etsi_saadoksesta: ["Finlex, ajantasainen lainsäädäntö (oikeusministeriö)", "https://www.finlex.fi/fi/lainsaadanto/"],
+  hae_ratkaisuja: ["Finlex, viranomaisratkaisut (oikeusministeriö)", "https://www.finlex.fi/fi/viranomaiset/"],
+  hae_ratkaisu: ["Finlex, viranomaisratkaisut (oikeusministeriö)", "https://www.finlex.fi/fi/viranomaiset/"],
+  hae_hallituksen_esityksia: ["Finlex, hallituksen esitykset (oikeusministeriö)", "https://www.finlex.fi/fi/esitykset/he/"],
+  hallituksen_esitys: ["Finlex, hallituksen esitykset (oikeusministeriö)", "https://www.finlex.fi/fi/esitykset/he/"],
+  etsi_hallituksen_esityksesta: ["Finlex, hallituksen esitykset (oikeusministeriö)", "https://www.finlex.fi/fi/esitykset/he/"],
+  eduskuntakasittely: ["Eduskunnan avoin data (CC BY 4.0)", "https://www.eduskunta.fi/"],
+  eduskunnan_asiakirja: ["Eduskunnan avoin data (CC BY 4.0)", "https://www.eduskunta.fi/"],
+  hae_eduskunnan_asiakirjoja: ["Eduskunnan avoin data (CC BY 4.0)", "https://www.eduskunta.fi/"],
+  eduskunnan_aanestykset: ["Eduskunnan avoin data (CC BY 4.0), täysistuntojen äänestykset", "https://www.eduskunta.fi/"],
+  kirjallinen_kysymys: ["Eduskunnan avoin data (CC BY 4.0)", "https://www.eduskunta.fi/"],
+  hae_lainvalmisteluhankkeita: ["Hankeikkuna, valtioneuvosto (CC BY 4.0)", "https://valtioneuvosto.fi/hankkeet"],
+  lainvalmisteluhanke: ["Hankeikkuna, valtioneuvosto (CC BY 4.0)", "https://valtioneuvosto.fi/hankkeet"],
+  lainvalmistelun_asiakirja: ["Hankeikkuna, valtioneuvosto (CC BY 4.0)", "https://valtioneuvosto.fi/hankkeet"],
+  hae_tyoehtosopimuksia: ["Finlex, työehtosopimusten yleissitovuuspäätökset (CC BY 4.0)", "https://www.finlex.fi/fi/viranomaiset/tyoehtosopimukset"],
+  tyoehtosopimus: ["Finlex, työehtosopimusten yleissitovuuspäätökset (CC BY 4.0)", "https://www.finlex.fi/fi/viranomaiset/tyoehtosopimukset"],
+  hae_viranomaismaarayksia: ["Finlex, viranomaisten määräyskokoelmat (CC BY 4.0)", "https://www.finlex.fi/fi/viranomaiset/"],
+  viranomaismaarays: ["Finlex, viranomaisten määräyskokoelmat (CC BY 4.0)", "https://www.finlex.fi/fi/viranomaiset/"],
+  viranomaistiedotteet: ["Viranomaisten tiedotteet (RSS-syötteet ja STT Info)", "https://www.finlex.fi/"],
+  viranomaistiedote: ["Viranomaisten tiedotteet", "https://www.finlex.fi/"],
+  hae_vero_ohjeita: ["Verohallinto, syventävät vero-ohjeet", "https://www.vero.fi/syventavat-vero-ohjeet/"],
+  hae_viranomaisohjeita: ["Viranomaisten ohjeet", "https://www.finlex.fi/"],
+  viranomaisohje: ["Viranomaisten ohjeet", "https://www.finlex.fi/"],
+  hae_kila_lausuntoja: ["Kirjanpitolautakunta, kirjanpitolautakunta.fi", "https://kirjanpitolautakunta.fi/lausunnot-ja-poikkeusluvat"],
+  kila_lausunto: ["Kirjanpitolautakunta, kirjanpitolautakunta.fi", "https://kirjanpitolautakunta.fi/lausunnot-ja-poikkeusluvat"],
+  hae_kril_ratkaisuja: ["Kuluttajariitalautakunta, kuluttajariita.fi", "https://www.kuluttajariita.fi/paatokset/"],
+  kril_ratkaisu: ["Kuluttajariitalautakunta, kuluttajariita.fi", "https://www.kuluttajariita.fi/paatokset/"],
+  hae_men_lausuntoja: ["Mainonnan eettinen neuvosto, Keskuskauppakamari", "https://kauppakamari.fi/palvelut/mainonnan-eettinen-neuvosto/etsi-lausuntoa/"],
+  men_lausunto: ["Mainonnan eettinen neuvosto, Keskuskauppakamari", "https://kauppakamari.fi/palvelut/mainonnan-eettinen-neuvosto/etsi-lausuntoa/"],
+};
+
+const lahdeOlio = (rak, linkki) => ({ nimi: LAHTEET[rak.name][0], linkki: linkki || LAHTEET[rak.name][1], haettu: "" });
+/** [[nimi, arvo], ...] -> [{ nimi, arvo }], tyhjät arvot pois. */
+const tiedotLista = (pairs) => pairs.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([nimi, arvo]) => ({ nimi, arvo: String(arvo) }));
+/** Hakuehdot luettavassa muodossa: "otsikko=työaika, sivu=2". */
+const kr = (args, ...keys) => keys.filter((k) => args[k] !== undefined && args[k] !== null && args[k] !== "").map((k) => `${k}=${args[k]}`).join(", ") || null;
+const rivi = (o) => ({ tunnus: null, otsikko: "", paiva: null, tyyppi: null, kuvaus: null, linkki: null, tiedot: [], ...o });
+
+/** Hakutyökalun rakenne. */
+function haku(rak, { linkki, haku: ehdot = null, sivu = null, yhteensa = null, lisaa = false, tulokset = [], huomautukset = [] } = {}) {
+  rak.data = { lahde: lahdeOlio(rak, linkki), haku: ehdot, sivu, osumia_yhteensa: yhteensa, lisaa, tulokset, huomautukset };
+}
+
+/** Hakutyökalu ilman tuloksia: teksti on huomautus. Palauttaa tekstin sellaisenaan. */
+function eiTuloksia(rak, teksti, o = {}) {
+  haku(rak, { ...o, huomautukset: [teksti] });
+  return teksti;
+}
+
+/** Asiakirjatyökalun rakenne. tiedot: [[nimi, arvo], ...]. */
+function dok(rak, { linkki, tunnus = null, otsikko = null, nakyma = "yleiskuva", tiedot = [], huomautukset = [], sisallys = [], osumat = [], osumia = null, vaihtoehdot = [], ryhmat = [], liitteet = [], teksti = null } = {}) {
+  rak.data = { lahde: lahdeOlio(rak, linkki), tunnus, otsikko, nakyma, tiedot: tiedotLista(tiedot), huomautukset, sisallys, osumat, osumia_yhteensa: osumia, vaihtoehdot, ryhmat, liitteet, teksti };
+}
+
+/** Asiakirjatyökalun tulos, jossa on vain huomautus (ei tekstiä): palauttaa tekstin sellaisenaan. */
+function dokHuomautus(rak, teksti, o = {}) {
+  dok(rak, { ...o, huomautukset: [teksti, ...(o.huomautukset ?? [])] });
+  return teksti;
+}
+
+/** Ryhmät tulostetun luettelon riveistä: ":"-päätteinen otsikkorivi ja sitä seuraavat luettelorivit ("- " tai "1. "). */
+function ryhmatRiveista(rivit) {
+  const ryhmat = [];
+  for (let i = 0; i < rivit.length; i++) {
+    if (!rivit[i].endsWith(":")) continue;
+    const kohteet = [];
+    let j = i + 1;
+    for (; j < rivit.length; j++) {
+      const x = rivit[j];
+      if (/^\s*(- |\d+\. )/.test(x) || (kohteet.length && /^\s+\S/.test(x))) kohteet.push(x.trim().replace(/^- /, ""));
+      else break;
+    }
+    if (kohteet.length) {
+      ryhmat.push({ nimi: rivit[i].slice(0, -1), yhteensa: kohteet.length, kohteet });
+      i = j - 1;
+    }
+  }
+  return ryhmat;
+}
+
+/** textHits-rivit "[s. N] …ote…" -> [{ kohta, ote }]. */
+const sivuOsumat = (hits) => hits.map((h) => ({ kohta: h.match(/^\[s\. \d+\]/)?.[0] ?? "Teksti", ote: h.replace(/^\[s\. \d+\] /, "") }));
+
+/** Hakutulosten otteet: [{ kohta, ote }]. */
+const otteet = (hits) => hits.flatMap((h) => h.ex.map((e) => ({ kohta: h.label, ote: e })));
+
 // ---------- Toteutukset ----------
 
-async function haeSaadoksia(args) {
+async function haeSaadoksia(args, rak) {
   const lang = asLang(args.kieli);
   if (!args.otsikko && !args.asiasana) throw new UserError("Anna otsikko tai asiasana.");
   const page = asPage(args.sivu);
@@ -865,7 +997,7 @@ async function haeSaadoksia(args) {
   if (args.vain_voimassa !== false) params.isInForce = "true";
   const list = await fetchListPage(listUrl("statute-consolidated", params), page);
   if (!list.length) {
-    return page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile lyhyempää otsikon osaa (esim. \"työaika\" eikä \"työaikalaki 2019\") tai vain_voimassa=false.";
+    return eiTuloksia(rak, page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile lyhyempää otsikon osaa (esim. \"työaika\" eikä \"työaikalaki 2019\") tai vain_voimassa=false.", { haku: kr(args, "otsikko", "asiasana", "kieli"), sivu: page });
   }
   const seen = new Set();
   const items = [];
@@ -889,10 +1021,16 @@ async function haeSaadoksia(args) {
   let out = `Hakutulokset (sivu ${page}):\n` + lines.join("\n");
   if (list.length >= 10) out += `\n\nLisää tuloksia voi olla: hae sivu ${page + 1}.`;
   out += "\n\nHae teksti työkaluilla saados_tiedot tai hae_pykala (vuosi ja numero).";
+  haku(rak, {
+    haku: kr(args, "otsikko", "asiasana", "kieli"),
+    sivu: page,
+    lisaa: list.length >= 10,
+    tulokset: items.map((it, i) => rivi({ tunnus: it.id, otsikko: heads[i]?.title ?? "(nimi ei saatavilla)", tyyppi: heads[i]?.inForce === "false" ? "ei voimassa" : null, linkki: webUrl(it.year, it.number, lang) })),
+  });
   return out;
 }
 
-async function saadosTiedot(args) {
+async function saadosTiedot(args, rak) {
   const s = await loadStatute(args);
   const { meta } = s;
   const lines = [header(s), ""];
@@ -912,6 +1050,7 @@ async function saadosTiedot(args) {
   };
   const today = new Date();
   const max = Math.max(1, Number(args.muutoksia_enintaan) || 20);
+  const ryhmat = [];
   for (const [key, refs] of Object.entries(meta.relations)) {
     const label = labels[key] ?? key;
     let list = refs;
@@ -931,18 +1070,36 @@ async function saadosTiedot(args) {
       list = list.slice(0, cap);
     }
     lines.push("", `${label}${note}:`);
+    const kohteet = [];
     for (const r of list) {
       const d = r.entryIntoForce ? ` voimaan ${fmtDate(r.entryIntoForce)}` : "";
       const fut = r.entryIntoForce && new Date(r.entryIntoForce) > today ? " (EI VIELÄ VOIMASSA)" : "";
       const n = r.note ? ` – ${r.note}` : "";
       lines.push(`- ${r.id ?? r.href}${d}${fut}${n}`);
+      kohteet.push(`${r.id ?? r.href}${d}${fut}${n}`);
     }
+    ryhmat.push({ nimi: label, yhteensa: refs.length, kohteet });
   }
   lines.push("", "Sisällysluettelo:", s.base.toc);
+  const k = saadosKehys(s);
+  dok(rak, {
+    ...k,
+    nakyma: "tiedot",
+    tiedot: [
+      ...k.tiedot,
+      ["Annettu", meta.dateIssued ? fmtDate(meta.dateIssued) : null],
+      ["Voimaantulo", meta.dateEntryIntoForce ? fmtDate(meta.dateEntryIntoForce) : null],
+      ["Voimassa", meta.isInForce !== null ? (meta.isInForce ? "kyllä" : "ei") : null],
+      ["Asiasanat", meta.keywords.length ? meta.keywords.join(", ") : null],
+      ["Esityöt", meta.preliminaryWork],
+    ],
+    ryhmat,
+    teksti: s.base.toc,
+  });
   return clip(lines.join("\n"));
 }
 
-async function haePykala(args) {
+async function haePykala(args, rak) {
   if (!args.pykala && !args.luku) throw new UserError("Anna pykälä, luku tai molemmat.");
   const s = await loadStatute(args);
   const fin = (t) => finalize(t, s.future);
@@ -964,6 +1121,7 @@ async function haePykala(args) {
         `Pykälä ${args.pykala} on ${groups.length} luvussa, koska tässä laissa numerointi alkaa joka luvussa alusta. Anna luku. Vaihtoehdot:`,
         ...rows,
       );
+      dok(rak, { ...saadosKehys(s), nakyma: "vaihtoehdot", vaihtoehdot: rows.map((r) => r.replace(/^- /, "")), huomautukset: [...saadosKehys(s).huomautukset, out[2]] });
       return clip(out.join("\n"));
     }
     if (groups.length > 1 && !args.luku) {
@@ -973,16 +1131,18 @@ async function haePykala(args) {
       );
     }
     out.push(fin(groups.map((g) => g.r).join("\n\n----\n\n")));
+    dok(rak, { ...saadosKehys(s), nakyma: "pykala", teksti: out.slice(2).join("\n") });
   } else {
     const ci = chapterIndex(s.base, args.luku);
     if (ci === -1) throw new UserError(`Lukua ${args.luku} ei löytynyt säädöksestä.`);
     const chapters = await loadChapters(s);
     out.push(fin(chapters[ci]));
+    dok(rak, { ...saadosKehys(s), nakyma: "luku", teksti: out.slice(2).join("\n") });
   }
   return clip(out.join("\n"));
 }
 
-async function etsiSaadoksesta(args) {
+async function etsiSaadoksesta(args, rak) {
   const q = String(args.hakusana ?? "").trim();
   if (q.length < 3) throw new UserError("Hakusanan pitää olla vähintään 3 merkkiä.");
   const s = await loadStatute(args);
@@ -1004,6 +1164,13 @@ async function etsiSaadoksesta(args) {
       out.push("", `${loc}${head}${ver}`, `  ${h.snippet}`);
     }
   }
+  dok(rak, {
+    ...saadosKehys(s),
+    nakyma: "haku",
+    osumia: hits.length,
+    osumat: hits.map((h) => ({ kohta: `${[h.chapter, h.section].filter(Boolean).join(" ")}${h.heading ? ` ${h.heading}` : ""}${h.versionLabel ? ` [sanamuoto: ${h.versionLabel}${futureOf(h.versionLabel)}]` : ""}`, ote: h.snippet })),
+    huomautukset: [...saadosKehys(s).huomautukset, ...(hits.length ? [] : [out[2]])],
+  });
   return clip(out.join("\n"));
 }
 
@@ -1103,7 +1270,21 @@ function proposalHeader(s) {
 
 const blockLabel = (b) => [b.num, b.heading].filter(Boolean).join(" ") || "(otsikoton lohko)";
 
-async function haeHallituksenEsityksia(args) {
+/** proposalHeader(s) rakenteisena. */
+function heKehys(s) {
+  const b = s.base;
+  return {
+    linkki: proposalWebUrl(s.year, s.number),
+    tunnus: b.docNumber || `HE ${s.number}/${s.year}`,
+    otsikko: b.title || null,
+    tiedot: [
+      ["Annettu", b.dateIssued ? fmtDate(b.dateIssued) : null],
+      ["Ministeriö", b.ministry],
+    ],
+  };
+}
+
+async function haeHallituksenEsityksia(args, rak) {
   if (!args.otsikko && !args.alkaen_vuosi && !args.paattyen_vuosi) throw new UserError("Anna otsikko tai vuosi.");
   const page = asPage(args.sivu);
   const params = {
@@ -1115,7 +1296,9 @@ async function haeHallituksenEsityksia(args) {
     // Ei sortBy-parametria: lastSeen-sivutus ei toimi sen kanssa (Finlex palauttaa 0 tulosta, 22.11.2026).
   };
   const list = await fetchListPage(docListUrl("government-proposal", params), page);
-  if (!list.length) return page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile lyhyempää otsikon osaa (esim. sanan vartaloa \"arvonlisävero\").";
+  if (!list.length) {
+    return eiTuloksia(rak, page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile lyhyempää otsikon osaa (esim. sanan vartaloa \"arvonlisävero\").", { haku: kr(args, "otsikko", "alkaen_vuosi", "paattyen_vuosi"), sivu: page });
+  }
   const items = [];
   const seen = new Set();
   for (const it of list) {
@@ -1129,10 +1312,16 @@ async function haeHallituksenEsityksia(args) {
   let out = `Hallituksen esitykset (sivu ${page}, vuoden ja numeron mukaan vanhimmasta uusimpaan):\n` + lines.join("\n");
   if (list.length >= 10) out += `\n\nLisää tuloksia voi olla: hae sivu ${page + 1}.`;
   out += "\n\nHae esitys työkalulla hallituksen_esitys (vuosi ja numero).";
+  haku(rak, {
+    haku: kr(args, "otsikko", "alkaen_vuosi", "paattyen_vuosi"),
+    sivu: page,
+    lisaa: list.length >= 10,
+    tulokset: items.map((it, i) => rivi({ tunnus: `HE ${it.number}/${it.year}`, otsikko: heads[i]?.title ?? "(otsikko ei saatavilla)", linkki: proposalWebUrl(it.year, it.number) })),
+  });
   return out;
 }
 
-async function hallituksenEsitys(args) {
+async function hallituksenEsitys(args, rak) {
   const s = await loadProposal(args);
   const b = s.base;
   const out = [proposalHeader(s), ""];
@@ -1149,6 +1338,7 @@ async function hallituksenEsitys(args) {
     const k = partOf(starts, n - 1);
     const texts = await proposalPart(s, `${isBill ? "b" : "a"}${k}`);
     out.push(`${what} ${n}: ${names[n - 1]}`, "", finalize(texts[n - 1 - starts[k]]));
+    dok(rak, { ...heKehys(s), nakyma: isBill ? "lakiehdotus" : "liite", tiedot: [...heKehys(s).tiedot, [what, `${n}: ${names[n - 1]}`]], teksti: out.slice(4).join("\n") });
     return clip(out.join("\n"));
   }
 
@@ -1156,6 +1346,7 @@ async function hallituksenEsitys(args) {
     const details = detailBlocks(b);
     if (!details.length) {
       out.push("Esityksessä ei ole erillisiä säännöskohtaisia (yksityiskohtaisia) perusteluja. Etsi pykälää etsi_hallituksen_esityksesta-työkalulla.");
+      dok(rak, { ...heKehys(s), nakyma: "pykala", huomautukset: [out[2]] });
       return out.join("\n");
     }
     const found = findRationale(b, args.pykala);
@@ -1167,6 +1358,7 @@ async function hallituksenEsitys(args) {
           (labels.length ? ` Perusteluissa käsitellyt pykälät ja artiklat: ${labels.join(", ")}.` : "") +
           " Kaikkia pykäliä ei aina perustella erikseen. Kokeile etsi_hallituksen_esityksesta-työkalua.",
       );
+      dok(rak, { ...heKehys(s), nakyma: "pykala", huomautukset: [out[2]], vaihtoehdot: labels });
       return clip(out.join("\n"));
     }
     const hits = [];
@@ -1179,6 +1371,7 @@ async function hallituksenEsitys(args) {
     out.push(`${/artikla/i.test(String(args.pykala)) ? `Kohdan ${args.pykala}` : `Pykälän ${args.pykala}`} säännöskohtaiset perustelut${hits.length > 1 ? ` (${hits.length} osumaa, esim. eri lakiehdotuksista)` : ""}:`);
     for (const h of hits) out.push("", `Lohko: ${h.path}`, "", h.text);
     out.push("", "Perustelu on rajattu pykälän tai artiklan aloittavasta kappaleesta seuraavan alkuun. Tarkista tarvittaessa koko lohko osa-parametrilla.");
+    dok(rak, { ...heKehys(s), nakyma: "pykala", osumia: hits.length, teksti: out.slice(2).join("\n") });
     return clip(out.join("\n"));
   }
 
@@ -1188,6 +1381,7 @@ async function hallituksenEsitys(args) {
     if (found.length > 1) {
       out.push(`"${args.osa}" vastaa useaa lohkoa. Valitse tunnisteella:`);
       for (const i of found.slice(0, 20)) out.push(`- osa "#${i}": ${blockPath(b, i)}`);
+      dok(rak, { ...heKehys(s), nakyma: "vaihtoehdot", huomautukset: [out[2]], vaihtoehdot: found.slice(0, 20).map((i) => `osa "#${i}": ${blockPath(b, i)}`) });
       return out.join("\n");
     }
     const i = found[0];
@@ -1203,6 +1397,7 @@ async function hallituksenEsitys(args) {
     }
     for (; cursor < blk.end; cursor++) body.push(paraAt(cursor).t);
     out.push(body.join("\n\n") || "(lohkossa ei ole tekstiä)");
+    dok(rak, { ...heKehys(s), nakyma: "osa", tiedot: [...heKehys(s).tiedot, ["Lohko", blockPath(b, i)]], teksti: out.slice(4).join("\n") });
     return clip(out.join("\n"));
   }
 
@@ -1227,6 +1422,18 @@ async function hallituksenEsitys(args) {
   }
   out.push(`Eduskuntakäsittely (mietintö, lausunnot, muutokset): eduskuntakasittely-työkalulla, asia "HE ${s.number}/${s.year} vp".`);
   out.push(`Valmistelu ministeriössä (lausuntokierros, lausunnot): lainvalmisteluhanke-työkalulla, hanke "HE ${s.number}/${s.year}".`);
+  const detailsK = detailBlocks(b);
+  dok(rak, {
+    ...heKehys(s),
+    nakyma: "yleiskuva",
+    sisallys: b.blocks.map((blk) => ({ taso: blk.depth, otsikko: blockLabel(blk), merkkeja: blk.len ?? 0 })),
+    ryhmat: [
+      { nimi: "Lakiehdotukset", yhteensa: b.bills.length, kohteet: [...b.bills] },
+      { nimi: "Liitteet", yhteensa: b.attachments.length, kohteet: [...b.attachments] },
+      { nimi: "Säännöskohtaiset perustelut", yhteensa: detailsK.length, kohteet: detailsK.map((d) => blockLabel(b.blocks[d])) },
+    ],
+    teksti: b.intro || null,
+  });
   return clip(out.join("\n").trimEnd());
 }
 
@@ -1234,7 +1441,7 @@ async function hallituksenEsitys(args) {
 // isolaatissa yli 10 ms CPU-aikaa).
 const fmtCount = (n) => String(n ?? 0).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
 
-async function etsiHallituksenEsityksesta(args) {
+async function etsiHallituksenEsityksesta(args, rak) {
   const q = String(args.hakusana ?? "").trim();
   if (q.length < 3) throw new UserError("Hakusanan pitää olla vähintään 3 merkkiä.");
   const s = await loadProposal(args);
@@ -1271,6 +1478,7 @@ async function etsiHallituksenEsityksesta(args) {
     for (const h of hits) out.push("", h.where, `  ${h.text}`);
     out.push("", 'Hae koko lohko hallituksen_esitys-työkalulla, esim. osa: "#12".');
   }
+  dok(rak, { ...heKehys(s), nakyma: "haku", osumia: hits.length, osumat: hits.map((h) => ({ kohta: h.where, ote: h.text })), huomautukset: hits.length ? [] : [out[2]] });
   return clip(out.join("\n"));
 }
 
@@ -1288,7 +1496,7 @@ function asTunnus(v, what) {
 const fi = (o) => (o && typeof o === "object" && "fi" in o ? o.fi : o);
 const lc1 = (s) => (s ? s[0].toLowerCase() + s.slice(1) : s);
 
-async function eduskuntakasittely(args) {
+async function eduskuntakasittely(args, rak) {
   const tunnus = asTunnus(args.asia, "asia");
   const m = await fetchMatter(tunnus, MATTER_TTL);
   if (!m) throw new UserError(`Asiaa ${tunnus} ei löytynyt Eduskunnan avoimesta datasta. Tarkista tunnus (esim. "HE 74/2022 vp").`);
@@ -1351,6 +1559,22 @@ async function eduskuntakasittely(args) {
   if (joined.length) out.push("", `Yhdistetyt asiat: ${joined.join(", ")}`);
   const eu = (fi(m.euViittaukset) ?? []).map((a) => a?.eduskuntatunnus).filter(Boolean);
   if (eu.length) out.push("", `EU-viittaukset: ${eu.join(", ")}`);
+  dok(rak, {
+    linkki: matterWebUrl(fi(m.eduskuntatunnus) ?? tunnus),
+    tunnus: fi(m.eduskuntatunnus) ?? tunnus,
+    otsikko: fi(m.nimeke) ?? null,
+    nakyma: "kasittely",
+    tiedot: [
+      ["Tila", fi(m.tila)],
+      ["Lopputulos", fi(m.kokonaispaatosnimi) ? lc1(fi(m.kokonaispaatosnimi)) : null],
+      ["Viimeisin vaihe", fi(m.viimeisinKasittelyvaihe) ? lc1(fi(m.viimeisinKasittelyvaihe)) : null],
+      ["Vireille", fi(m.laadintapvm) ? fmtDate(fi(m.laadintapvm)) : null],
+      ["Käsittely päättyi", fi(m.paattymispvm) ? fmtDate(fi(m.paattymispvm)) : null],
+      ["Yhdistetyt asiat", joined.length ? joined.join(", ") : null],
+      ["EU-viittaukset", eu.length ? eu.join(", ") : null],
+    ],
+    ryhmat: ryhmatRiveista(out),
+  });
   return clip(out.join("\n"));
 }
 
@@ -1525,7 +1749,23 @@ function summarizeEntries(b, list) {
   return [...groups].map(([k, v]) => `- ${k || "(laki ei tiedossa)"}: ${v.join(", ")} §`);
 }
 
-async function eduskunnanAsiakirja(args) {
+/** edkHeader(s) rakenteisena. */
+function edkKehys(s) {
+  const a = s.meta;
+  return {
+    linkki: docWebUrl(a.edktunnus),
+    tunnus: a.eduskuntatunnus,
+    otsikko: a.nimeketeksti || s.base.title || null,
+    tiedot: [
+      ["Asiakirjatyyppi", a.asiakirjatyyppinimi],
+      ["Valiokunta", a.valiokuntanimi],
+      ["Päivätty", a.laadintapvm ? fmtDate(a.laadintapvm) : null],
+      ["Asia", a.vireilletuloEduskuntatunnus || s.base.matter],
+    ],
+  };
+}
+
+async function eduskunnanAsiakirja(args, rak) {
   const s = await loadEdkDoc(args);
   const b = s.base;
   const out = [edkHeader(s), ""];
@@ -1545,6 +1785,7 @@ async function eduskunnanAsiakirja(args) {
       const listed = [...summarizeEntries(b, b.rationale.filter((r) => !r.vl))];
       if (listed.length) out.push("", "Pykäläkohtaisesti perustellut pykälät:", ...listed);
       out.push("", "Valiokunta käsittelee usein asiaa myös yleisperusteluissa: kokeile hakusana-parametria.");
+      dok(rak, { ...edkKehys(s), nakyma: "pykala", huomautukset: [out[2]], vaihtoehdot: listed.map((l) => l.replace(/^- /, "")) });
       return clip(out.join("\n"));
     }
     const MAX_HITS = 8;
@@ -1565,6 +1806,7 @@ async function eduskunnanAsiakirja(args) {
       for (const r of sec.slice(0, MAX_HITS)) out.push("", `${entryLabel(b, r)} [${edkBlockPath(b, r.b)}]`, "", await render(r));
     }
     if (rat.length + sec.length > 2 * MAX_HITS) out.push("", "Osumia on enemmän: rajaa laki- tai luku-parametrilla.");
+    dok(rak, { ...edkKehys(s), nakyma: "pykala", osumia: rat.length + sec.length, teksti: out.slice(2).join("\n").trimEnd() });
     return clip(out.join("\n").trimEnd());
   }
 
@@ -1595,6 +1837,7 @@ async function eduskunnanAsiakirja(args) {
       for (const h of hits) out.push("", h.where, `  ${h.text}`);
       out.push("", 'Hae koko lohko osa-parametrilla, esim. osa: "#12".');
     }
+    dok(rak, { ...edkKehys(s), nakyma: "haku", osumia: hits.length, osumat: hits.map((h) => ({ kohta: h.where, ote: h.text })), huomautukset: hits.length ? [] : [out[2]] });
     return clip(out.join("\n"));
   }
 
@@ -1604,10 +1847,12 @@ async function eduskunnanAsiakirja(args) {
     if (found.length > 1) {
       out.push(`"${args.osa}" vastaa useaa lohkoa. Valitse tunnisteella:`);
       for (const i of found.slice(0, 20)) out.push(`- osa "#${i}": ${edkBlockPath(b, i)}`);
+      dok(rak, { ...edkKehys(s), nakyma: "vaihtoehdot", huomautukset: [out[2]], vaihtoehdot: found.slice(0, 20).map((i) => `osa "#${i}": ${edkBlockPath(b, i)}`) });
       return out.join("\n");
     }
     out.push(edkBlockPath(b, found[0]), "", await renderEdkBlock(s, found[0]));
     if (markNote) out.push("", markNote);
+    dok(rak, { ...edkKehys(s), nakyma: "osa", tiedot: [...edkKehys(s).tiedot, ["Lohko", edkBlockPath(b, found[0])]], teksti: out.slice(4).join("\n") });
     return clip(out.join("\n"));
   }
 
@@ -1619,9 +1864,11 @@ async function eduskunnanAsiakirja(args) {
     out.push(`${"  ".repeat(blk.depth - 1)}#${i} ${edkBlockLabel(blk)} (${fmtCount(blk.len)})`);
   });
   const d = decisionBlock(b);
+  let paatosTeksti = null;
   if (d >= 0) {
     const text = await renderEdkBlock(s, d, 4000, true);
     out.push("", `${edkBlockLabel(b.blocks[d]).toUpperCase()}`, "", text);
+    paatosTeksti = `${edkBlockLabel(b.blocks[d]).toUpperCase()}\n\n${text}`;
   }
   const rat = summarizeEntries(b, b.rationale.filter((r) => !r.vl));
   if (rat.length) out.push("", "Pykäläkohtaiset perustelut (teksti pykala-parametrilla):", ...rat);
@@ -1629,6 +1876,14 @@ async function eduskunnanAsiakirja(args) {
   if (sec.length) out.push("", `${/^EV\b/.test(s.tunnus) ? "Hyväksyttyjen lakien pykälät" : "Lakitekstin pykälät (muutosehdotukset tai uudet lakiehdotukset)"} (pykala-parametrilla):`, ...sec);
   const vl = [...new Set([...b.rationale, ...b.sections].filter((r) => r.vl).map((r) => r.vl))];
   if (vl.length) out.push("", `Vastalauseissa (${vl.join(", ")}) on omia pykäläehdotuksia; ne näkyvät pykala-parametrilla.`);
+  dok(rak, {
+    ...edkKehys(s),
+    nakyma: "yleiskuva",
+    sisallys: b.blocks.flatMap((blk) => (many && blk.depth > 2 ? [] : [{ taso: blk.depth, otsikko: edkBlockLabel(blk), merkkeja: blk.len ?? 0 }])),
+    ryhmat: ryhmatRiveista(out),
+    huomautukset: vl.length ? [out.at(-1)] : [],
+    teksti: paatosTeksti,
+  });
   return clip(out.join("\n").trimEnd());
 }
 
@@ -1665,7 +1920,7 @@ async function renderEdkBlock(s, i, maxChars = Infinity, stopAtSignature = false
 const DOC_TYPES = { mietinto: "Valiokunnan mietintö", lausunto: "Valiokunnan lausunto", vastaus: "Eduskunnan vastaus" };
 const QUESTION_TYPE = "Kirjallinen kysymys";
 
-async function haeEduskunnanAsiakirjoja(args) {
+async function haeEduskunnanAsiakirjoja(args, rak) {
   const q = String(args.hakusana ?? "").trim();
   const committee = String(args.valiokunta ?? "").trim();
   const author = String(args.laatija ?? "").trim();
@@ -1700,7 +1955,9 @@ async function haeEduskunnanAsiakirjoja(args) {
   const r = await edkSearch(req, 3600);
   const total = r.searchMetadata?.totalResultCount ?? 0;
   const rows = (r.results ?? []).map((x) => x.asiakirja).filter(Boolean);
-  if (!rows.length) return page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile sanan perusmuotoa tai vartaloa, toista valiokunnan nimeä (esim. \"perustuslakivaliokunta\") tai laajempaa vuosiväliä.";
+  if (!rows.length) {
+    return eiTuloksia(rak, page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile sanan perusmuotoa tai vartaloa, toista valiokunnan nimeä (esim. \"perustuslakivaliokunta\") tai laajempaa vuosiväliä.", { haku: kr(args, "hakusana", "tyyppi", "valiokunta", "laatija", "alkaen_vuosi", "paattyen_vuosi"), sivu: page, yhteensa: total });
+  }
   const out = [`Eduskunnan asiakirjat (${total} osumaa, sivu ${page}, uusimmasta vanhimpaan):`];
   for (const a of rows) {
     const parts = [a.laadintapvm ? fmtDate(a.laadintapvm) : null, a.vireilletuloEduskuntatunnus ? `asia ${a.vireilletuloEduskuntatunnus}` : null].filter(Boolean);
@@ -1711,6 +1968,26 @@ async function haeEduskunnanAsiakirjoja(args) {
   }
   if (total > page * 10) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", questions ? "Kysymys ja ministerin vastaus kirjallinen_kysymys-työkalulla (tunnus)." : "Hae teksti eduskunnan_asiakirja-työkalulla (tunnus) ja käsittelyn vaiheet eduskuntakasittely-työkalulla (asia).");
+  haku(rak, {
+    haku: kr(args, "hakusana", "tyyppi", "valiokunta", "laatija", "alkaen_vuosi", "paattyen_vuosi"),
+    sivu: page,
+    yhteensa: total,
+    lisaa: total > page * 10,
+    tulokset: rows.map((a) =>
+      rivi({
+        tunnus: a.eduskuntatunnus ?? a.edktunnus,
+        otsikko: a.nimeketeksti ? String(a.nimeketeksti).replace(/\s+/g, " ").trim() : "",
+        paiva: a.laadintapvm ? String(a.laadintapvm).slice(0, 10) : null,
+        tyyppi: a.asiakirjatyyppinimi ?? null,
+        linkki: a.edktunnus ? docWebUrl(a.edktunnus) : null,
+        tiedot: tiedotLista([
+          ["Valiokunta", a.valiokuntanimi],
+          ["Asia", a.vireilletuloEduskuntatunnus],
+          ["Kysyjä", questions && a.toimijaLaatija?.henkilo?.nimi ? `${a.toimijaLaatija.henkilo.nimi}${a.toimijaLaatija.henkilo.eduskuntaryhma?.nimi ? ` (${a.toimijaLaatija.henkilo.eduskuntaryhma.nimi})` : ""}` : null],
+        ]),
+      }),
+    ),
+  });
   return clip(out.join("\n"));
 }
 
@@ -1750,6 +2027,29 @@ function voteMatter(a) {
   return { doc, title };
 }
 
+const jakauma = (j) => ({ nimi: String(fiv(j.nimi) ?? ""), jaa: Number(j.jaa) || 0, ei: Number(j.ei) || 0, tyhjia: Number(j.tyhjia) || 0, poissa: Number(j.poissa) || 0 });
+
+/** Äänestys rakenteisena (luettelorivi); det täydentää yksittäisen äänestyksen tiedoilla. */
+function aanestysRivi(a, p, det = {}) {
+  const { doc, title } = voteMatter(a);
+  const mine = p ? (a.aanestystapahtumat ?? []).find((e) => personMatches(e, p)) : null;
+  return {
+    tunnus: String(a.id),
+    aika: voteTime(a),
+    asia: [doc, title].filter(Boolean).join(" ") || null,
+    kasittely: det.kasittely ?? null,
+    otsikko: String(fiv(a.aanestysotsikko) ?? "").replace(/\s+/g, " ").trim() || null,
+    mitatoity: !!a.aanestysmitatoity,
+    tulos: a.aanestystulos ? jakauma({ nimi: "", ...a.aanestystulos }) : null,
+    hallitus_oppositio: (a.hallitusoppositioJakaumat ?? []).map(jakauma),
+    ryhmat: det.ryhmat ?? [],
+    erottautuneet: det.erottautuneet ?? [],
+    aanet: det.aanet ?? [],
+    edustajan_aani: det.edustajan_aani ?? (mine ? `${mine.etunimi} ${mine.sukunimi} (${fiv(mine.edkryhmalyhenne)}): ${fiv(mine.kayttaytyminen)}` : null),
+    linkki: voteApiUrl(a.id),
+  };
+}
+
 function voteSummaryLine(a, p) {
   const { doc, title } = voteMatter(a);
   const mine = p ? (a.aanestystapahtumat ?? []).find((e) => personMatches(e, p)) : null;
@@ -1760,18 +2060,20 @@ function voteSummaryLine(a, p) {
   return lines.join("\n");
 }
 
-function voteDetail(a, { person, group, all }) {
+function voteDetail(a, { person, group, all }, det = {}) {
   const { doc, title } = voteMatter(a);
   const out = [`Äänestys ${a.id}: täysistunto ${a.istuntonumero}/${a.istuntovpvuosi}, ${voteTime(a)}${a.aanestysmitatoity ? " (ÄÄNESTYS MITÄTÖITY)" : ""}`];
   out.push(`Asia: ${[doc, title].filter(Boolean).join(" ")}`);
   const phase = [fiv(a.kohta?.kasittelyotsikkonimi), fiv(a.kohta?.kasittelyvaihenimi)].filter(Boolean);
   if (phase.length) out.push(`Käsittely: ${[...new Set(phase)].join(", ")}`);
+  if (phase.length) det.kasittely = [...new Set(phase)].join(", ");
   out.push(`Äänestys: ${String(fiv(a.aanestysotsikko) ?? "").replace(/\s+/g, " ").trim()}`);
   out.push(`Tulos: ${tally(a.aanestystulos)} (yhteensä ${a.aanestystulos?.yhteensa ?? "?"})`);
   for (const j of a.hallitusoppositioJakaumat ?? []) out.push(`- ${fiv(j.nimi)}: ${tally(j)}`);
   const evs = a.aanestystapahtumat ?? [];
   const abbr = new Map();
   for (const e of evs) abbr.set(fiv(e.eduskuntaryhma), fiv(e.edkryhmalyhenne));
+  det.ryhmat = (a.eduskuntaryhmaJakaumat ?? []).map(jakauma);
   if ((a.eduskuntaryhmaJakaumat ?? []).length) {
     out.push("", "Eduskuntaryhmät:");
     for (const j of a.eduskuntaryhmaJakaumat) {
@@ -1801,12 +2103,14 @@ function voteDetail(a, { person, group, all }) {
       if (v !== "Poissa" && v !== major) deviants.push(`${e.etunimi} ${e.sukunimi} (${g}): ${v}, ryhmän enemmistö ${major}`);
     }
   }
+  det.erottautuneet = deviants;
   if (deviants.length) {
     out.push("", `Ryhmänsä enemmistöstä poikkesi ${deviants.length}:`, ...deviants.slice(0, 40).map((d) => `- ${d}`));
     if (deviants.length > 40) out.push(`… ja ${deviants.length - 40} muuta.`);
   }
   if (person) {
     const hits = evs.filter((e) => personMatches(e, person));
+    det.edustajan_aani = hits.length ? hits.map((e) => `${e.etunimi} ${e.sukunimi} (${fiv(e.edkryhmalyhenne)}, ${fiv(e.vaalipiiri)}): ${fiv(e.kayttaytyminen)}`).join("\n") : `Edustajaa "${[person.first, person.last].filter(Boolean).join(" ")}" ei ole tämän äänestyksen tiedoissa.`;
     out.push("", hits.length ? hits.map((e) => `${e.etunimi} ${e.sukunimi} (${fiv(e.edkryhmalyhenne)}, ${fiv(e.vaalipiiri)}): ${fiv(e.kayttaytyminen)}`).join("\n") : `Edustajaa "${[person.first, person.last].filter(Boolean).join(" ")}" ei ole tämän äänestyksen tiedoissa.`);
   }
   if (group || all) {
@@ -1814,6 +2118,7 @@ function voteDetail(a, { person, group, all }) {
     const list = evs.filter((e) => !g || foldName(fiv(e.edkryhmalyhenne)) === g || foldName(fiv(e.eduskuntaryhma)).includes(g));
     if (!list.length) out.push("", `Eduskuntaryhmää "${group}" ei löytynyt. Käytä lyhennettä (esim. kok, ps, sd, kesk, vihr, vas, r, kd) tai nimen osaa.`);
     else {
+      det.aanet = list.map((e) => ({ nimi: `${e.etunimi} ${e.sukunimi}`, ryhma: fiv(e.edkryhmalyhenne) ?? null, vaalipiiri: fiv(e.vaalipiiri) ?? null, aani: String(fiv(e.kayttaytyminen) ?? "") }));
       out.push("", group ? `Edustajien äänet (${group}):` : "Edustajien äänet:");
       for (const v of VOTE_ORDER) {
         const names = list.filter((e) => fiv(e.kayttaytyminen) === v).map((e) => `${e.etunimi} ${e.sukunimi}${group ? "" : ` (${fiv(e.edkryhmalyhenne)})`}`);
@@ -1828,7 +2133,11 @@ function voteDetail(a, { person, group, all }) {
   return out.join("\n");
 }
 
-async function eduskunnanAanestykset(args) {
+function aanestykset(rak, { haku: ehdot = null, asia = null, yhteensa = null, sivu = null, lisaa = false, lista = [], huomautukset = [] } = {}) {
+  rak.data = { lahde: lahdeOlio(rak), haku: ehdot, asia, yhteensa, sivu, lisaa, aanestykset: lista, huomautukset };
+}
+
+async function eduskunnanAanestykset(args, rak) {
   const person = parsePerson(args.edustaja);
   const id = String(args.aanestys ?? "").trim();
   if (id) {
@@ -1836,13 +2145,20 @@ async function eduskunnanAanestykset(args) {
     if (!m) throw new UserError("Äänestyksen tunnus on muotoa vuosi-istunto-äänestys, esim. 2026-104-1.");
     const a = await fetchVote(`${m[1]}-${+m[2]}-${+m[3]}`);
     if (!a) throw new UserError(`Äänestystä ${id} ei löytynyt.`);
-    return clip(voteDetail(a, { person, group: args.ryhma, all: args.kaikki_edustajat === true }));
+    const det = {};
+    const text = voteDetail(a, { person, group: args.ryhma, all: args.kaikki_edustajat === true }, det);
+    aanestykset(rak, { haku: kr(args, "aanestys", "edustaja", "ryhma", "kaikki_edustajat"), yhteensa: 1, sivu: 1, lista: [aanestysRivi(a, person, det)] });
+    return clip(text);
   }
 
   if (args.asia) {
     const tunnus = asTunnus(args.asia, "asia");
     const list = await fetchMatterVotes(tunnus);
-    if (!list.length) return [`Asiassa ${tunnus} ei ole täysistunnon äänestyksiä Eduskunnan avoimessa datassa (asia voi olla ratkaistu ilman äänestystä).`, `Asian käsittely: ${matterWebUrl(tunnus)}`, VOTE_SOURCE].join("\n");
+    if (!list.length) {
+      const text = [`Asiassa ${tunnus} ei ole täysistunnon äänestyksiä Eduskunnan avoimessa datassa (asia voi olla ratkaistu ilman äänestystä).`, `Asian käsittely: ${matterWebUrl(tunnus)}`, VOTE_SOURCE].join("\n");
+      aanestykset(rak, { haku: kr(args, "asia", "edustaja"), asia: tunnus, yhteensa: 0, huomautukset: [text.split("\n")[0]] });
+      return text;
+    }
     list.sort((x, y) => (String(x.aanestysalkuaika) < String(y.aanestysalkuaika) ? -1 : 1));
     const out = [`${tunnus}: ${list.length} ${list.length === 1 ? "äänestys" : "äänestystä"} täysistunnossa (vanhimmasta uusimpaan).`, ""];
     for (const a of list.slice(0, 60)) {
@@ -1852,6 +2168,7 @@ async function eduskunnanAanestykset(args) {
     }
     if (list.length > 60) out.push(`… ja ${list.length - 60} muuta.`);
     out.push("", "Yksittäisen äänestyksen ryhmittäiset tulokset ja edustajien äänet: aanestys-parametrilla (tunnus).", `Asian käsittely: ${matterWebUrl(tunnus)}`, VOTE_SOURCE);
+    aanestykset(rak, { haku: kr(args, "asia", "edustaja"), asia: tunnus, yhteensa: list.length, lista: list.slice(0, 60).map((a) => aanestysRivi(a, person)), huomautukset: list.length > 60 ? [`… ja ${list.length - 60} muuta.`] : [] });
     return clip(out.join("\n"));
   }
 
@@ -1861,12 +2178,17 @@ async function eduskunnanAanestykset(args) {
   if (!q && !from && !to && !person) throw new UserError("Anna aanestys (tunnus), asia (esim. HE 151/2026 vp), hakusana, edustaja tai aikaväli.");
   const page = Math.max(1, Number(args.sivu) || 1);
   const { total, votes } = await searchVotes({ query: q || undefined, from, to, person, start: (page - 1) * 10, size: 10 });
-  if (!votes.length) return page > 1 ? "Ei enempää tuloksia." : "Ei äänestyksiä näillä ehdoilla.";
+  if (!votes.length) {
+    const text = page > 1 ? "Ei enempää tuloksia." : "Ei äänestyksiä näillä ehdoilla.";
+    aanestykset(rak, { haku: kr(args, "hakusana", "edustaja", "alkaen", "asti"), yhteensa: total, sivu: page, huomautukset: [text] });
+    return text;
+  }
   const crit = [q && `hakusana "${q}"`, person && `edustaja ${[person.first, person.last].filter(Boolean).join(" ")}`, (from || to) && `${from ? fmtDate(from) : ""}–${to ? fmtDate(to) : ""}`].filter(Boolean).join(", ");
   const out = [`Täysistunnon äänestykset (${crit}): ${total} osumaa, sivu ${page}, uusimmasta vanhimpaan.`, ""];
   for (const a of votes) out.push(voteSummaryLine(a, person));
   if (total > page * 10) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", "Yksittäisen äänestyksen ryhmittäiset tulokset ja edustajien äänet: aanestys-parametrilla.", VOTE_SOURCE);
+  aanestykset(rak, { haku: kr(args, "hakusana", "edustaja", "alkaen", "asti"), yhteensa: total, sivu: page, lisaa: total > page * 10, lista: votes.map((a) => aanestysRivi(a, person)) });
   return clip(out.join("\n"));
 }
 
@@ -1874,7 +2196,7 @@ async function eduskunnanAanestykset(args) {
 
 const QUESTION_TEXT_MAX = 12_000;
 
-async function kirjallinenKysymys(args) {
+async function kirjallinenKysymys(args, rak) {
   const raw = String(args.kysymys ?? "").trim();
   const t0 = asTunnus(/^\d/.test(raw) ? `KK ${raw}` : raw, "kysymys");
   const tunnus = t0.replace(/^KKV /, "KK ");
@@ -1892,6 +2214,9 @@ async function kirjallinenKysymys(args) {
   const st = [fi(m?.tila) && `Tila: ${fi(m.tila)}`, fi(m?.kokonaispaatosnimi) && `lopputulos: ${lc1(fi(m.kokonaispaatosnimi))}`, fi(m?.viimeisinKasittelyvaihe) && `viimeisin vaihe: ${lc1(fi(m.viimeisinKasittelyvaihe))}`].filter(Boolean);
   if (st.length) out.push(st.join(", ") + ".");
   out.push(`Lähde: ${matterWebUrl(tunnus)} (Eduskunnan avoin data, CC BY 4.0)`);
+  const huom = [];
+  let kysTeksti = null;
+  let vastTeksti = null;
 
   if (args.vain_vastaus !== true && qMeta && qMeta.htmlSaatavilla !== false) {
     const s = await loadEdkDoc({ asiakirja: tunnus });
@@ -1901,6 +2226,7 @@ async function kirjallinenKysymys(args) {
     let text = paras.join("\n\n").trim();
     if (text.length > QUESTION_TEXT_MAX) text = `${text.slice(0, QUESTION_TEXT_MAX)}\n… (katkaistu; koko teksti eduskunnan_asiakirja-työkalulla)`;
     out.push("", "Kysymys:", text);
+    kysTeksti = text;
   }
 
   if (aMeta) {
@@ -1920,11 +2246,34 @@ async function kirjallinenKysymys(args) {
     if (text) {
       if (text.length > QUESTION_TEXT_MAX) text = `${text.slice(0, QUESTION_TEXT_MAX)}\n… (katkaistu)`;
       out.push(text);
-    } else out.push("(Vastauksen tekstiä ei saatu.)");
+      vastTeksti = text;
+    } else {
+      out.push("(Vastauksen tekstiä ei saatu.)");
+      huom.push("(Vastauksen tekstiä ei saatu.)");
+    }
     out.push(`Vastausasiakirja: ${docWebUrl(aMeta.edktunnus)}`);
   } else {
     out.push("", "Vastausta ei ole vielä Eduskunnan avoimessa datassa. Vastaus annetaan 21 päivän kuluessa siitä, kun kysymys toimitettiin valtioneuvostolle (eduskunnan työjärjestys 27 § 2 mom.).");
+    huom.push(out.at(-1));
   }
+  dok(rak, {
+    linkki: matterWebUrl(tunnus),
+    tunnus,
+    otsikko: String(qMeta?.nimeketeksti ?? fi(m?.nimeke) ?? "").replace(/\s+/g, " ").trim() || null,
+    nakyma: args.vain_vastaus === true ? "vastaus" : "kysymys_ja_vastaus",
+    tiedot: [
+      ["Kysyjä", who?.nimi ? `${who.nimi}${who.eduskuntaryhma?.nimi ? ` (${who.eduskuntaryhma.nimi})` : ""}` : null],
+      ["Päivätty", qMeta?.laadintapvm ? fmtDate(qMeta.laadintapvm) : null],
+      ["Tila", fi(m?.tila)],
+      ["Lopputulos", fi(m?.kokonaispaatosnimi) ? lc1(fi(m.kokonaispaatosnimi)) : null],
+      ["Viimeisin vaihe", fi(m?.viimeisinKasittelyvaihe) ? lc1(fi(m.viimeisinKasittelyvaihe)) : null],
+      ["Vastausasiakirja", aMeta ? answerTunnus : null],
+      ["Vastaus päivätty", aMeta?.laadintapvm ? fmtDate(aMeta.laadintapvm) : null],
+      ["Vastauksen linkki", aMeta ? docWebUrl(aMeta.edktunnus) : null],
+    ],
+    huomautukset: huom,
+    teksti: [kysTeksti !== null ? `Kysymys:\n${kysTeksti}` : null, vastTeksti !== null ? `Vastaus ${answerTunnus}:\n${vastTeksti}` : null].filter(Boolean).join("\n\n") || null,
+  });
   return clip(out.join("\n"));
 }
 
@@ -1962,7 +2311,7 @@ function feedKeys(arg) {
   return [...new Set(keys)];
 }
 
-async function viranomaistiedotteet(args) {
+async function viranomaistiedotteet(args, rak) {
   const keys = feedKeys(args.viranomainen);
   const from = args.alkaen ? asIsoDate(args.alkaen, "alkaen") : null;
   const q = String(args.hakusana ?? "").trim().toLowerCase();
@@ -1995,6 +2344,13 @@ async function viranomaistiedotteet(args) {
     "",
     "Tiedotteen tekstin saa viranomaistiedote-työkalulla (osoite); Fimean ja Tukesin tiedotteet luetaan viraston sivulta. Kaikki syventävät vero-ohjeet löytyvät hae_vero_ohjeita-työkalulla ja muiden viranomaisten ohjeet hae_viranomaisohjeita-työkalulla.",
   );
+  haku(rak, {
+    haku: kr(args, "viranomainen", "hakusana", "alkaen"),
+    yhteensa: all.length,
+    lisaa: false,
+    tulokset: all.slice(0, max).map((i) => rivi({ otsikko: i.title, paiva: i.date ? String(i.date).slice(0, 10) : null, tyyppi: FEEDS[i.source].short, kuvaus: i.summary ? (i.summary.length > 400 ? `${i.summary.slice(0, 400)}…` : i.summary) : null, linkki: i.link })),
+    huomautukset: [...failed.map((f) => `HUOM: ${FEEDS[f.k].short}-syötettä ei saatu (${f.err}).`), ...(all.length ? [] : ["Ei osumia. Syötteissä on vain uusimmat tiedotteet; vanhempia etsi viraston verkkosivuilta."])],
+  });
   const hvaKeys = keys.filter((k) => FEEDS[k].hva);
   if (keys.length > hvaKeys.length) out.push("Lähteet: Fimea, Tukes, Verohallinto, tietosuojavaltuutettu, Kyberturvallisuuskeskus ja KKV (RSS-syötteet), Lupa- ja valvontavirasto (STT Info).");
   if (hvaKeys.length) {
@@ -2004,7 +2360,7 @@ async function viranomaistiedotteet(args) {
   return clip(out.join("\n"));
 }
 
-async function viranomaistiedote(args) {
+async function viranomaistiedote(args, rak) {
   const url = String(args.osoite ?? "").trim();
   if (!/^https:\/\//.test(url)) throw new UserError("Anna tiedotteen osoite viranomaistiedotteet-työkalun tuloksesta.");
   const host = (() => {
@@ -2014,13 +2370,13 @@ async function viranomaistiedote(args) {
       return "";
     }
   })();
-  if (authorityOf(url)) return viranomaisohje(args);
+  if (authorityOf(url)) return viranomaisohje(args, rak);
   if (/(^|\.)fimea\.fi$|(^|\.)tukes\.fi$/.test(host)) {
-    return `Fimean ja Tukesin sivut eivät salli automaattista hakua, joten tiedotteen teksti on luettava viraston sivulta: ${url}`;
+    return dokHuomautus(rak, `Fimean ja Tukesin sivut eivät salli automaattista hakua, joten tiedotteen teksti on luettava viraston sivulta: ${url}`, { linkki: url, nakyma: "ei_haeta" });
   }
   if (/(^|\.)vero\.fi$/.test(host) && /\/(syventavat-vero-ohjeet|detaljerade_skatteanvisningar|syventavat_vero-ohjeet)\//i.test(url)) {
     const g = await veroGuide(url);
-    if (g && g.sections.length) return veroGuideOut(g, args);
+    if (g && g.sections.length) return veroGuideOut(g, args, rak);
   }
   if (args.luku || args.hakusana) throw new UserError("luku ja hakusana toimivat vain Verohallinnon syventäville vero-ohjeille (ja päätöksille, kannanotoille ja ennakkoratkaisuille), joissa on numeroidut luvut.");
   const t = await itemText(url);
@@ -2028,6 +2384,7 @@ async function viranomaistiedote(args) {
   let text = t.text;
   if (text.length > TIEDOTE_TEXT_MAX) text = `${text.slice(0, TIEDOTE_TEXT_MAX)}\n… (katkaistu; koko teksti lähteessä)`;
   const src = host.endsWith("vero.fi") ? "Verohallinto" : host.endsWith("sttinfo.fi") ? `${t.source ?? "Lupa- ja valvontavirasto"}, STT Info` : t.source;
+  dok(rak, { linkki: url, otsikko: t.title ?? null, nakyma: "teksti", tiedot: [["Päivä", t.date], ["Lähde", src]], teksti: text });
   return [t.title, t.date, "", text, "", `Lähde: ${url} (${src})`].filter((l, i) => l || i > 1).join("\n");
 }
 
@@ -2054,8 +2411,11 @@ function guideChapter(g, i) {
   return out;
 }
 
-function veroGuideOut(g, args) {
+function veroGuideOut(g, args, rak) {
   const src = `Lähde: ${g.url} (Verohallinto). Ohje kuvaa Verohallinnon tulkintaa; se ei ole lakia. Tarkista voimassaolo ohjeen sivulta.`;
+  const kehys = { linkki: g.url, otsikko: g.title ?? null, tiedot: g.meta.filter(([k]) => /^(Antopäivä|Diaarinumero|Voimassaolo|Korvaa ohjeen)$/i.test(k)) };
+  const huom = ["Ohje kuvaa Verohallinnon tulkintaa; se ei ole lakia. Tarkista voimassaolo ohjeen sivulta."];
+  const toc = () => g.sections.map((x) => ({ taso: Math.max(1, x.level - 1), otsikko: secLabel(x), merkkeja: x.text.length }));
   if (args.luku) {
     const want = normLuku(args.luku);
     let i = g.sections.findIndex((x) => x.num === want);
@@ -2073,12 +2433,16 @@ function veroGuideOut(g, args) {
         if (cand.length > 1) note = `Otsikkoon "${want}" osui myös: ${cand.slice(1, 8).map(([x]) => secLabel(x)).join("; ")}.`;
       }
     }
-    if (i < 0) return [...guideHead(g), "", `Lukua "${args.luku}" ei löytynyt. Sisällysluettelo:`, ...guideToc(g), "", src].join("\n");
+    if (i < 0) {
+      dok(rak, { ...kehys, nakyma: "luku", huomautukset: [`Lukua "${args.luku}" ei löytynyt. Sisällysluettelo:`, ...huom], sisallys: toc() });
+      return [...guideHead(g), "", `Lukua "${args.luku}" ei löytynyt. Sisällysluettelo:`, ...guideToc(g), "", src].join("\n");
+    }
     const parts = guideChapter(g, i);
     const out = [...guideHead(g), ""];
     if (note) out.push(note, "");
     for (const x of parts) out.push(`${secLabel(x)}`, x.text || "(ei tekstiä ennen alalukuja)", "");
     out.push(src);
+    dok(rak, { ...kehys, nakyma: "luku", huomautukset: [...(note ? [note] : []), ...huom], teksti: parts.map((x) => `${secLabel(x)}\n${x.text || "(ei tekstiä ennen alalukuja)"}`).join("\n\n") });
     return clip(out.join("\n"));
   }
   if (args.hakusana) {
@@ -2099,21 +2463,30 @@ function veroGuideOut(g, args) {
     if (hits.length > 30) out.push("", `… ja ${hits.length - 30} muuta lukua.`);
     if (!hits.length) out.push("Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa.");
     out.push("", "Lue luku sanatarkasti parametrilla luku (esim. \"3.7.3\").", src);
+    dok(rak, { ...kehys, nakyma: "haku", huomautukset: [...(hits.length ? [] : ["Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa."]), ...huom], osumia: hits.reduce((s, h) => s + h.n, 0), osumat: otteet(hits.slice(0, 30)) });
     return clip(out.join("\n"));
   }
   const total = g.sections.reduce((s, x) => s + x.text.length, 0);
   const out = [...guideHead(g), ""];
   if (g.intro) out.push(g.intro, "");
+  const kokoTeksti = total <= TIEDOTE_TEXT_MAX;
   if (total <= TIEDOTE_TEXT_MAX) {
     for (const x of g.sections) out.push(secLabel(x), x.text, "");
   } else {
     out.push(`Sisällysluettelo (ohjeessa noin ${Math.round(total / 1000)} 000 merkkiä; lue luku parametrilla luku, esim. "${g.sections.find((x) => x.text && x.num)?.num ?? "1"}", tai etsi parametrilla hakusana):`, ...guideToc(g), "");
   }
   out.push(src);
+  dok(rak, {
+    ...kehys,
+    nakyma: kokoTeksti ? "teksti" : "sisallys",
+    huomautukset: huom,
+    sisallys: kokoTeksti ? [] : toc(),
+    teksti: kokoTeksti ? [g.intro, ...g.sections.map((x) => `${secLabel(x)}\n${x.text}`)].filter(Boolean).join("\n\n") : g.intro || null,
+  });
   return clip(out.join("\n"));
 }
 
-async function veroDiaariOut(diaari, keys, lang) {
+async function veroDiaariOut(diaari, keys, lang, rak) {
   const r = await veroFindDiaari(diaari, { types: keys.map((k) => VERO_TYPES[k].id), lang });
   const names = keys.map((k) => VERO_TYPES[k].name).join(", ");
   const line = ({ hit: h, meta: [d, given] }) => [
@@ -2140,16 +2513,27 @@ async function veroDiaariOut(diaari, keys, lang) {
     "Lue ohje, sen luku tai hakusanan osumat viranomaistiedote-työkalulla (osoite, luku, hakusana).",
     "Lähde: Verohallinto, vero.fi (https://www.vero.fi/syventavat-vero-ohjeet/).",
   );
+  const rv = (x, kuvaus) => rivi({ otsikko: x.hit.title, paiva: x.hit.date ? String(x.hit.date).slice(0, 10) : null, tyyppi: x.hit.type ?? null, kuvaus, linkki: x.hit.url, tiedot: tiedotLista([["Diaarinumero", x.meta?.[0]], ["Antopäivä", x.meta?.[1]]]) });
+  const huomD = [];
+  if (r.hit && !r.hit.latest) huomD.push("Tämä on korvattu ohjeversio. Voimassa olevan version löytää samalla otsikolla.");
+  if (!r.hit && r.complete) huomD.push(`Ei osumaa ${r.checked} ohjeesta. Tarkista diaarinumero tai tyyppi (myös paatos, kannanotto, kvl tai kaikki).`);
+  if (!r.hit && !r.complete) huomD.push(`Ei vielä osumaa: ${r.checked} ohjetta tarkistettu, osa on tarkistamatta. Tee sama haku uudelleen, niin haku jatkuu tarkistamattomista.`);
+  haku(rak, {
+    linkki: "https://www.vero.fi/syventavat-vero-ohjeet/",
+    haku: `diaarinumero=${diaari}, tyyppi=${keys.join(",")}`,
+    tulokset: [...(r.hit ? [rv(r, r.hit.latest ? null : "Korvattu versio")] : []), ...r.replacedBy.filter((x) => x.hit.url !== r.hit?.url).map((x) => rv(x, "Korvaava ohje"))],
+    huomautukset: huomD,
+  });
   return out.join("\n");
 }
 
-async function haeVeroOhjeita(args) {
+async function haeVeroOhjeita(args, rak) {
   const diaari = asDiaari(args.hakusana);
   const want = String(args.tyyppi ?? (diaari ? "ohje,paatos,kannanotto" : "ohje")).trim().toLowerCase();
   const keys = want === "kaikki" ? Object.keys(VERO_TYPES) : want.split(/[,\s]+/).filter(Boolean);
   for (const k of keys) if (!VERO_TYPES[k]) throw new UserError(`tyyppi: ${Object.keys(VERO_TYPES).join(", ")} tai kaikki.`);
   const lang = args.kieli === "sv" ? "sv" : "fi";
-  if (diaari) return veroDiaariOut(diaari, keys, lang);
+  if (diaari) return veroDiaariOut(diaari, keys, lang, rak);
   const query = String(args.hakusana ?? "").trim();
   const SORT = { osuvuus: 0, uusin: 1, vanhin: 2, nimi: 3 };
   const sort = args.jarjestys ? SORT[args.jarjestys] : query ? 0 : 1;
@@ -2167,6 +2551,14 @@ async function haeVeroOhjeita(args) {
   }
   if (r.hasMore) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", "Lue ohje, sen luku tai hakusanan osumat viranomaistiedote-työkalulla (osoite, luku, hakusana).", "Lähde: Verohallinto, vero.fi-haku (https://www.vero.fi/syventavat-vero-ohjeet/).");
+  haku(rak, {
+    haku: kr(args, "hakusana", "tyyppi", "vuosi", "jarjestys", "kieli"),
+    sivu: page,
+    yhteensa: r.total,
+    lisaa: !!r.hasMore,
+    tulokset: r.hits.map((h) => rivi({ otsikko: h.title, paiva: h.date ? String(h.date).slice(0, 10) : null, tyyppi: h.type ?? null, kuvaus: h.excerpt ? (h.excerpt.length > 300 ? `${h.excerpt.slice(0, 300)}…` : h.excerpt) : null, linkki: h.url, tiedot: tiedotLista([["Versio", h.latest ? null : "korvattu versio"]]) })),
+    huomautukset: r.hits.length ? [] : ["Ei osumia. Kokeile toista sanaa tai sanan perusmuotoa."],
+  });
   return out.join("\n");
 }
 
@@ -2175,7 +2567,7 @@ async function haeVeroOhjeita(args) {
 const OHJE_NOTE = "Ohje on viranomaisen tulkinta, ei lakia. Tarkista lainkohdat hae_pykala-työkalulla ja ohjeen ajantasaisuus viranomaisen sivulta.";
 const OHJE_TYPE_NAMES = { ohje: "ohje", linjaus: "linjaus", paatos: "päätös" };
 
-async function haeViranomaisohjeita(args) {
+async function haeViranomaisohjeita(args, rak) {
   const want = String(args.viranomainen ?? "kaikki").trim().toLowerCase();
   const keys = want === "kaikki" ? Object.keys(OHJE_AUTH) : want.split(/[,\s]+/).filter(Boolean);
   for (const k of keys) if (!OHJE_AUTH[k]) throw new UserError(`viranomainen: ${Object.keys(OHJE_AUTH).join(", ")} tai kaikki.`);
@@ -2190,6 +2582,7 @@ async function haeViranomaisohjeita(args) {
   for (const h of hits.slice(0, max)) {
     out.push("", `${OHJE_AUTH[h.authority].short} · ${h.authority === "kkv" ? KKV_TYPES[h.type] ?? h.type : OHJE_TYPE_NAMES[h.type] ?? h.type} · ${h.title}${h.slug ? " (otsikko osoitteesta)" : ""}`, `  ${h.url}`);
   }
+  const huomO = [...errors.map((e) => `HUOM: ${e}`), ...(hits.length ? [] : ["Ei osumia. Haku kohdistuu otsikkoon ja osoitteeseen, ei tekstiin: kokeile lyhyempää sanaa tai sanan alkua (esim. \"eväste\", \"markkinoin\")."])];
   if (!hits.length) out.push("", "Ei osumia. Haku kohdistuu otsikkoon ja osoitteeseen, ei tekstiin: kokeile lyhyempää sanaa tai sanan alkua (esim. \"eväste\", \"markkinoin\").");
   const tips = [];
   if (keys.includes("tietosuoja")) tips.push("Tietosuojavaltuutetun ratkaisut: hae_ratkaisuja (lahde tietosuojavaltuutettu).");
@@ -2200,6 +2593,12 @@ async function haeViranomaisohjeita(args) {
     ...tips,
     `Lähteet: ${keys.map((k) => `${OHJE_AUTH[k].name} (${OHJE_AUTH[k].base.replace("https://", "")})`).join("; ")}.`,
   );
+  haku(rak, {
+    haku: kr(args, "viranomainen", "hakusana", "tyyppi"),
+    yhteensa: hits.length,
+    tulokset: hits.slice(0, max).map((h) => rivi({ otsikko: h.title, tyyppi: h.authority === "kkv" ? KKV_TYPES[h.type] ?? h.type : OHJE_TYPE_NAMES[h.type] ?? h.type, linkki: h.url, tiedot: [{ nimi: "Viranomainen", arvo: OHJE_AUTH[h.authority].name }] })),
+    huomautukset: huomO,
+  });
   return clip(out.join("\n"));
 }
 
@@ -2253,18 +2652,27 @@ function findChapter(sections, luku) {
   return { i, note };
 }
 
-function ohjeHtmlOut(d, args) {
+/** Ohjeen kehys rakenteisena (kuvaus ja oikeudellinen asema huomautuksena). */
+const ohjeKehys = (d) => ({ linkki: d.url, otsikko: d.title ?? "Ohje", tiedot: [["Viranomainen", OHJE_AUTH[d.authority].name], ...(d.meta ?? [])], huomautukset: [OHJE_NOTE] });
+const luvut = (sections) => sections.map((x) => ({ taso: Math.max(1, x.level - 1), otsikko: secLabel(x), merkkeja: x.text.length }));
+
+function ohjeHtmlOut(d, args, rak) {
   const src = ohjeSource(d.url, d.authority);
   const toc = () => guideToc(d);
+  const liitteet = (d.pdfs ?? []).map((p) => ({ nimi: p.title, linkki: p.url }));
   const pdfList = () => (d.pdfs.length ? ["", `Liitteet (PDF, lue viranomaisohje-työkalulla osoitteella):`, ...d.pdfs.map((p) => `- ${p.title}: ${p.url}`)] : []);
   if (args.sivu) throw new UserError("sivu toimii vain PDF-tiedostoille. Verkkosivulta lue luku (luku) tai etsi hakusanalla.");
   if (args.luku) {
     const { i, note } = findChapter(d.sections, args.luku);
-    if (i < 0) return clip([...ohjeHead(d), "", `Lukua "${args.luku}" ei löytynyt. Sisällysluettelo:`, ...toc(), "", src].join("\n"));
+    if (i < 0) {
+      dok(rak, { ...ohjeKehys(d), nakyma: "luku", huomautukset: [`Lukua "${args.luku}" ei löytynyt. Sisällysluettelo:`, OHJE_NOTE], sisallys: luvut(d.sections), liitteet });
+      return clip([...ohjeHead(d), "", `Lukua "${args.luku}" ei löytynyt. Sisällysluettelo:`, ...toc(), "", src].join("\n"));
+    }
     const out = [...ohjeHead(d), ""];
     if (note) out.push(note, "");
     for (const x of guideChapter(d, i)) out.push(secLabel(x), x.text || "(ei tekstiä ennen alalukuja)", "");
     out.push(src);
+    dok(rak, { ...ohjeKehys(d), nakyma: "luku", huomautukset: [...(note ? [note] : []), OHJE_NOTE], teksti: guideChapter(d, i).map((x) => `${secLabel(x)}\n${x.text || "(ei tekstiä ennen alalukuja)"}`).join("\n\n") });
     return clip(out.join("\n"));
   }
   if (args.hakusana) {
@@ -2285,10 +2693,12 @@ function ohjeHtmlOut(d, args) {
     if (hits.length > 30) out.push("", `… ja ${hits.length - 30} muuta lukua.`);
     if (!hits.length) out.push("Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa. Liitteinä olevista PDF-tiedostoista haetaan erikseen niiden osoitteella.");
     out.push("", "Lue luku sanatarkasti parametrilla luku.", src);
+    dok(rak, { ...ohjeKehys(d), nakyma: "haku", osumia: hits.reduce((s, h) => s + h.n, 0), osumat: otteet(hits.slice(0, 30)), huomautukset: [...(hits.length ? [] : ["Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa. Liitteinä olevista PDF-tiedostoista haetaan erikseen niiden osoitteella."]), OHJE_NOTE], liitteet });
     return clip(out.join("\n"));
   }
   const total = d.intro.length + d.sections.reduce((s, x) => s + x.text.length, 0);
   const out = [...ohjeHead(d), ""];
+  const kokoTeksti = total <= TIEDOTE_TEXT_MAX;
   if (total <= TIEDOTE_TEXT_MAX) {
     if (d.intro) out.push(d.intro, "");
     for (const x of d.sections) out.push(secLabel(x), x.text, "");
@@ -2298,6 +2708,13 @@ function ohjeHtmlOut(d, args) {
     out.push(`Sisällysluettelo (noin ${Math.round(total / 1000)} 000 merkkiä; lue luku parametrilla luku, esim. "${ex}", tai etsi parametrilla hakusana):`, ...toc());
   }
   out.push(...pdfList(), "", src);
+  dok(rak, {
+    ...ohjeKehys(d),
+    nakyma: kokoTeksti ? "teksti" : "sisallys",
+    sisallys: kokoTeksti ? [] : luvut(d.sections),
+    liitteet,
+    teksti: kokoTeksti ? [d.intro, ...d.sections.map((x) => `${secLabel(x)}\n${x.text}`)].filter(Boolean).join("\n\n") || null : d.intro ? (d.intro.length > 3000 ? `${d.intro.slice(0, 3000)}…` : d.intro) : null,
+  });
   return clip(out.join("\n"));
 }
 
@@ -2360,10 +2777,11 @@ function pdfChapter(pages, luku) {
   return cut(h.k, end ? end.k : -1, `${h.num} ${h.title}`);
 }
 
-function ohjePdfOut(doc, auth, args) {
+function ohjePdfOut(doc, auth, args, rak) {
   const pages = doc.pages;
   const src = ohjeSource(doc.url, auth);
   const name = decodeURIComponent(new URL(doc.url).pathname.split("/").pop());
+  const pk = { linkki: doc.url, otsikko: name, tiedot: [["Viranomainen", OHJE_AUTH[auth].name], ["Tiedosto", "PDF"], ["Sivuja", pages.length]], huomautukset: [OHJE_NOTE] };
   const head = [`${name} (PDF, ${pages.length} sivua, ${OHJE_AUTH[auth].name})`];
   if (args.sivu) {
     const r = parsePages(args.sivu, pages.length);
@@ -2371,14 +2789,17 @@ function ohjePdfOut(doc, auth, args) {
     const out = [...head, ""];
     for (let p = r[0]; p <= r[1]; p++) out.push(`--- PDF:n sivu ${p} ---`, pages[p - 1], "");
     out.push(src);
+    dok(rak, { ...pk, nakyma: "sivu", teksti: out.slice(2, -1).join("\n") });
     return clip(out.join("\n"));
   }
   if (args.luku) {
     const c = pdfChapter(pages, args.luku);
     if (!c) {
       const toc = tocLines(pages);
+      dok(rak, { ...pk, nakyma: "luku", huomautukset: [`Lukua "${args.luku}" ei tunnistettu.${toc.length ? " Sisällysluettelo:" : " Lue sivuittain parametrilla sivu."}`, OHJE_NOTE], sisallys: toc.map((t) => ({ taso: 1, otsikko: t, merkkeja: null })) });
       return clip([...head, "", `Lukua "${args.luku}" ei tunnistettu.${toc.length ? " Sisällysluettelo:" : " Lue sivuittain parametrilla sivu."}`, ...toc, "", src].join("\n"));
     }
+    dok(rak, { ...pk, nakyma: "luku", tiedot: [...pk.tiedot, ["Luku", `${c.title}, PDF:n sivut ${c.from}${c.to !== c.from ? `–${c.to}` : ""}`]], teksti: c.text });
     return clip([...head, `Luku ${c.title}, PDF:n sivut ${c.from}${c.to !== c.from ? `–${c.to}` : ""}`, "", c.text, "", src].join("\n"));
   }
   if (args.hakusana) {
@@ -2396,23 +2817,27 @@ function ohjePdfOut(doc, auth, args) {
     }
     if (!hits.length) out.push("Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa.");
     out.push("", "Lue sivu parametrilla sivu tai luku parametrilla luku.", src);
+    dok(rak, { ...pk, nakyma: "haku", osumia: hits.reduce((s, h) => s + h.n, 0), osumat: hits.slice(0, 30).flatMap((h) => h.ex.map((e) => ({ kohta: `Sivu ${h.page}`, ote: e }))), huomautukset: [...(hits.length ? [] : ["Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa."]), OHJE_NOTE] });
     return clip(out.join("\n"));
   }
   const total = pages.reduce((s, p) => s + p.length, 0);
   const out = [...head, ""];
+  let sisPdf = [];
   if (total <= TIEDOTE_TEXT_MAX) {
     pages.forEach((p, i) => out.push(`--- PDF:n sivu ${i + 1} ---`, p, ""));
   } else {
     const toc = tocLines(pages);
+    sisPdf = toc.map((t) => ({ taso: 1, otsikko: t, merkkeja: null }));
     out.push(pages[0].length > 2000 ? `${pages[0].slice(0, 2000)}…` : pages[0], "");
     if (toc.length) out.push("Sisällysluettelo:", ...toc, "");
     out.push(`Teksti noin ${Math.round(total / 1000)} 000 merkkiä. Lue luku parametrilla luku (esim. "2"), sivut parametrilla sivu (esim. "3-5") tai etsi parametrilla hakusana.`);
   }
   out.push("", src);
+  dok(rak, { ...pk, nakyma: total <= TIEDOTE_TEXT_MAX ? "teksti" : "sisallys", sisallys: sisPdf, teksti: total <= TIEDOTE_TEXT_MAX ? out.slice(2, -2).join("\n") : pages[0].length > 2000 ? `${pages[0].slice(0, 2000)}…` : pages[0] });
   return clip(out.join("\n"));
 }
 
-async function viranomaisohje(args) {
+async function viranomaisohje(args, rak) {
   const url = String(args.osoite ?? "").trim();
   if (!/^https?:\/\//i.test(url)) throw new UserError("Anna ohjeen osoite (https://...), esim. hae_viranomaisohjeita-työkalun tuloksesta.");
   let host = "";
@@ -2428,13 +2853,13 @@ async function viranomaisohje(args) {
   if (/\.pdf$/i.test(new URL(url).pathname)) {
     const doc = await ohjePdf(url, budget);
     if (!doc) throw new UserError(`PDF-tiedostoa ei löytynyt: ${url}`);
-    return ohjePdfOut(doc, auth, args);
+    return ohjePdfOut(doc, auth, args, rak);
   }
   const d = await ohjePage(url, budget);
   if (!d) throw new UserError(`Sivua ei löytynyt: ${url}`);
-  if (d.pdf) return ohjePdfOut(await ohjePdf(d.url, budget, d.bytes), auth, args);
+  if (d.pdf) return ohjePdfOut(await ohjePdf(d.url, budget, d.bytes), auth, args, rak);
   if (!d.sections.length && !d.intro) throw new UserError(`Sivulta ei löytynyt ohjetekstiä: ${url}`);
-  return ohjeHtmlOut(d, args);
+  return ohjeHtmlOut(d, args, rak);
 }
 
 // ---------- Kirjanpitolautakunta (KILA) ----------
@@ -2463,7 +2888,7 @@ function kilaKind(x) {
   return x.status ? "Yleisohje" : isExemption(x.title) ? "Poikkeuslupa" : "Lausunto";
 }
 
-async function haeKilaLausuntoja(args) {
+async function haeKilaLausuntoja(args, rak) {
   const type = String(args.tyyppi ?? "kaikki").trim().toLowerCase();
   if (!KILA_TYPES.includes(type)) throw new UserError(`tyyppi: ${KILA_TYPES.join(", ")}.`);
   const query = String(args.hakusana ?? "").trim();
@@ -2475,6 +2900,10 @@ async function haeKilaLausuntoja(args) {
   if (from && to && from > to) throw new UserError("alkaen_vuosi on myöhempi kuin paattyen_vuosi.");
   const sess = kilaSession();
   const out = [];
+  const tulokset = [];
+  const huomK = [];
+  let lisaaK = false;
+  const kHaku = kr(args, "tyyppi", "hakusana", "numero", "vuosi", "alkaen_vuosi", "paattyen_vuosi", "voimassa", "sivu");
   const crit = [query && `"${query}"`, from && to && from === to ? `vuosi ${from}` : [from && `alkaen ${from}`, to && `päättyen ${to}`].filter(Boolean).join(" ")].filter(Boolean).join(", ");
 
   if (args.numero !== undefined && String(args.numero).trim()) {
@@ -2484,6 +2913,12 @@ async function haeKilaLausuntoja(args) {
     for (const h of hits) out.push("", `${h.year}/${h.num} · ${fmtDate(h.date) ?? "?"} · ${kilaKind(h)} · ${h.title}`, `  ${h.url}`);
     if (!hits.length) out.push("Tarkista numero tai hae hakusanalla. Yleisohjeilla ei ole numeroa; ne löytyvät tyypillä yleisohje.");
     out.push("", "Lue teksti kila_lausunto-työkalulla (numero tai osoite).", `Lähde: ${KILA_BASE}/lausunnot-ja-poikkeusluvat (${KILA_SRC})`);
+    haku(rak, {
+      haku: kHaku,
+      yhteensa: hits.length,
+      tulokset: hits.map((h) => rivi({ tunnus: `${h.year}/${h.num}`, otsikko: h.title, paiva: h.date ?? null, tyyppi: kilaKind(h), linkki: h.url })),
+      huomautukset: hits.length ? [] : ["Tarkista numero tai hae hakusanalla. Yleisohjeilla ei ole numeroa; ne löytyvät tyypillä yleisohje."],
+    });
     return out.join("\n");
   }
 
@@ -2502,6 +2937,9 @@ async function haeKilaLausuntoja(args) {
     if (!items.length) out.push(page > 1 && !r.items.length ? "Sivulla ei ole tuloksia." : "Ei osumia. Kokeile toista sanaa, sanan perusmuotoa tai väljempää vuosirajausta.");
     for (const h of items) out.push("", `${h.year ? `${h.year}/${h.num}` : "?"} · ${fmtDate(h.date) ?? "?"} · ${kilaKind(h)} · ${h.title}`, `  ${h.url}`);
     if (r.hasMore) out.push("", `Lisää tuloksia${r.pages ? "" : " voi olla"}: sivu ${page + 1}.`);
+    lisaaK = !!r.hasMore;
+    for (const h of items) tulokset.push(rivi({ tunnus: h.year ? `${h.year}/${h.num}` : null, otsikko: h.title, paiva: h.date ?? null, tyyppi: kilaKind(h), linkki: h.url }));
+    if (!items.length) huomK.push(out.at(-1));
   }
   if (wantGuides) {
     const lists = type === "kaikki" || args.voimassa === true ? ["voimassa"] : args.voimassa === false ? ["aiempi"] : ["voimassa", "aiempi"];
@@ -2515,6 +2953,7 @@ async function haeKilaLausuntoja(args) {
     const which = lists.length === 2 ? "voimassa olevat ja aiemmat" : lists[0] === "voimassa" ? "voimassa olevat" : "aiemmat (korvatut)";
     out.push(`Kirjanpitolautakunnan yleisohjeet, ${which}${crit ? ` (${crit}, haku otsikosta)` : ""}: ${guides.length} kpl.`);
     for (const g of guides) out.push("", `${fmtDate(g.date) ?? "?"} · Yleisohje, ${g.status === "voimassa" ? "voimassa" : "aiempi"} · ${g.title}`, `  ${g.url}`);
+    for (const g of guides) tulokset.push(rivi({ otsikko: g.title, paiva: g.date ?? null, tyyppi: "Yleisohje", kuvaus: g.status === "voimassa" ? "voimassa" : "aiempi", linkki: g.url }));
     if (type === "kaikki") out.push("", "Aiemmat (korvatut) yleisohjeet: tyyppi yleisohje.");
   }
   out.push(
@@ -2523,6 +2962,7 @@ async function haeKilaLausuntoja(args) {
     "Lausunto koskee hakijan tapausta; yleisohje on ohje hyvästä kirjanpitotavasta, ei lakia.",
     `Lähde: ${KILA_BASE}/lausunnot-ja-poikkeusluvat ja ${KILA_BASE}/voimassaolevat (${KILA_SRC})`,
   );
+  haku(rak, { haku: kHaku, sivu: wantStatements ? page : null, lisaa: lisaaK, tulokset, huomautukset: huomK });
   return clip(out.join("\n"));
 }
 
@@ -2578,14 +3018,17 @@ function kilaHitsOut(hits, q) {
 
 const kilaToc = (sections) => sections.map((x) => `${"  ".repeat(Math.max(0, x.level - 1))}${secLabel(x)}${x.page ? ` (s. ${x.page})` : ""}`);
 
-async function kilaLausunto(args) {
+async function kilaLausunto(args, rak) {
   const sess = kilaSession();
   let url = String(args.osoite ?? "").trim();
   if (!url && String(args.numero ?? "").trim()) {
     const { year, num } = kilaNumber(args.numero);
     const hits = await findByNumber(sess, num, year);
     if (!hits.length) throw new UserError(`Lausuntoa numerolla ${year ? `${year}/` : ""}${num} ei löytynyt kirjanpitolautakunta.fi:stä. Tarkista numero tai hae hae_kila_lausuntoja-työkalulla.`);
-    if (hits.length > 1) return [`Numerolla ${num} löytyi useita:`, ...hits.map((h) => `- ${h.year}/${h.num} ${h.title}: ${h.url}`), "", "Anna numero vuoden kanssa (esim. \"1998/1516\") tai osoite."].join("\n");
+    if (hits.length > 1) {
+      dok(rak, { nakyma: "vaihtoehdot", huomautukset: [`Numerolla ${num} löytyi useita:`, "Anna numero vuoden kanssa (esim. \"1998/1516\") tai osoite."], vaihtoehdot: hits.map((h) => `${h.year}/${h.num} ${h.title}: ${h.url}`) });
+      return [`Numerolla ${num} löytyi useita:`, ...hits.map((h) => `- ${h.year}/${h.num} ${h.title}: ${h.url}`), "", "Anna numero vuoden kanssa (esim. \"1998/1516\") tai osoite."].join("\n");
+    }
     url = hits[0].url;
   }
   if (!url) throw new UserError("Anna numero (esim. \"1998/1516\") tai osoite hae_kila_lausuntoja-työkalun tuloksesta.");
@@ -2597,9 +3040,11 @@ async function kilaLausunto(args) {
 
   const kind = d.kind;
   const head = [d.title];
+  let tilaK = null;
   if (kind === "yleisohje") {
     const [v, a] = await Promise.all([guideList(sess, "voimassa", { cacheOnly: true }), guideList(sess, "aiempi", { cacheOnly: true })]);
     const status = v?.some((g) => g.url === d.url) ? "voimassa" : a?.some((g) => g.url === d.url) ? "aiempi (korvattu)" : null;
+    tilaK = status;
     head.push(`Kirjanpitolautakunnan yleisohje, annettu ${fmtDate(d.date) ?? "?"}${status ? `, ${status}` : ""}`);
   } else {
     head.push(`Kirjanpitolautakunnan ${kind} ${d.number ? `${d.date?.slice(0, 4) ?? "?"}/${d.number}` : ""}, annettu ${fmtDate(d.date) ?? "?"}`.replace(/\s+,/, ","));
@@ -2607,6 +3052,13 @@ async function kilaLausunto(args) {
   if (d.keywords) head.push(`Asiasanat: ${d.keywords}`);
   const src = `Lähde: ${d.url} (${KILA_SRC})`;
   const note = KILA_NOTE[kind] ?? KILA_NOTE.lausunto;
+  const kk = {
+    linkki: d.url,
+    otsikko: d.title,
+    tunnus: d.number ? `${d.date?.slice(0, 4) ?? "?"}/${d.number}` : null,
+    tiedot: [["Laji", kind], ["Annettu", fmtDate(d.date)], ["Tila", tilaK], ["Asiasanat", d.keywords]],
+    huomautukset: [note],
+  };
 
   // Yleisohje: teksti PDF:stä, liitteet vain pyydettäessä.
   const { main, annexes } = splitGuidePdfs(d.pdfs);
@@ -2623,6 +3075,7 @@ async function kilaLausunto(args) {
     if (!pages?.length) throw new UserError(`Liitteen tekstiä ei saatu PDF:stä. Avaa liite: ${ax.url}`);
     let text = pages.map((p, i) => (pages.length > 1 ? `--- sivu ${i + 1} ---\n${p}` : p)).join("\n\n");
     if (text.length > KILA_TEXT_MAX) text = `${text.slice(0, KILA_TEXT_MAX)}\n… (katkaistu; koko liite lähteessä)`;
+    dok(rak, { ...kk, linkki: ax.url, nakyma: "liite", tiedot: [...kk.tiedot, ["Liite", ax.name]], huomautukset: ["Teksti on purettu PDF:stä automaattisesti; tarkista taulukoiden luvut PDF:stä.", note], teksti: text });
     return clip([...head, `Liite: ${ax.name}`, "", text, "", "Teksti on purettu PDF:stä automaattisesti; tarkista taulukoiden luvut PDF:stä.", `Lähde: ${ax.url} (${KILA_SRC})`, note].join("\n"));
   }
 
@@ -2642,27 +3095,52 @@ async function kilaLausunto(args) {
     head.push(`Teksti: ${main.name} (${g.pageCount} sivua, purettu PDF:stä automaattisesti): ${main.url}`);
   }
   const annexList = annexes.length ? [`Liitteet (${annexes.length}, haetaan parametrilla liite, esim. "1"):`, ...annexes.map((x) => `- ${x.name}`)] : [];
+  const kLiitteet = annexes.map((x) => ({ nimi: x.name, linkki: x.url }));
+  const kSis = () => sections.map((x) => ({ taso: Math.max(1, x.level), otsikko: secLabel(x), merkkeja: x.text.length }));
 
   if (args.luku !== undefined && String(args.luku).trim()) {
     if (!sections.length) throw new UserError("Tekstissä ei tunnistettu numeroituja lukuja. Hae parametrilla hakusana tai lue koko teksti ilman parametreja.");
     const { i, note: n2 } = kilaFindSection(sections, args.luku);
-    if (i < 0) return clip([...head, "", `Lukua "${args.luku}" ei löytynyt. Sisällys:`, ...kilaToc(sections), "", src].join("\n"));
+    if (i < 0) {
+      dok(rak, { ...kk, nakyma: "luku", huomautukset: [`Lukua "${args.luku}" ei löytynyt. Sisällys:`, note], sisallys: kSis(), liitteet: kLiitteet });
+      return clip([...head, "", `Lukua "${args.luku}" ei löytynyt. Sisällys:`, ...kilaToc(sections), "", src].join("\n"));
+    }
     const o = [...head, ""];
     if (n2) o.push(n2, "");
     for (const x of kilaChapter(sections, i)) o.push(`${secLabel(x)}${x.page ? ` [PDF:n s. ${x.page}]` : ""}`, x.text || "(ei tekstiä ennen alalukuja)", "");
     o.push(src, note);
+    dok(rak, { ...kk, nakyma: "luku", huomautukset: [...(n2 ? [n2] : []), note], teksti: kilaChapter(sections, i).map((x) => `${secLabel(x)}${x.page ? ` [PDF:n s. ${x.page}]` : ""}\n${x.text || "(ei tekstiä ennen alalukuja)"}`).join("\n\n") });
     return clip(o.join("\n"));
   }
   if (args.hakusana !== undefined && String(args.hakusana).trim()) {
     const q = String(args.hakusana).trim();
     const o = [...head, ""];
-    if (sections.length) o.push(...kilaHitsOut(kilaHits(intro, sections, q), q), "", "Lue luku sanatarkasti parametrilla luku.");
-    else if (pages) {
+    let osumatK = [];
+    let osumiaK = 0;
+    const huomH = [];
+    const secHits = (hs) => {
+      osumiaK = hs.reduce((s, h) => s + h.n, 0);
+      osumatK = otteet(hs.slice(0, 30));
+      if (!hs.length) huomH.push("Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa.");
+    };
+    if (sections.length) {
+      const hs = kilaHits(intro, sections, q);
+      secHits(hs);
+      o.push(...kilaHitsOut(hs, q), "", "Lue luku sanatarkasti parametrilla luku.");
+    } else if (pages) {
       const hits = textHits(pages, q);
       o.push(hits.length ? `Osumat hakusanalle "${q}" (${hits.length}${hits.length >= 30 ? "+" : ""}):` : `Hakusanaa "${q}" ei löytynyt. Kokeile sanan vartaloa.`);
       for (const h of hits) o.push("", h);
-    } else o.push(...kilaHitsOut(kilaHits(intro, [], q), q));
+      osumiaK = hits.length;
+      osumatK = hits.map((h) => ({ kohta: h.match(/^\[s\. \d+\]/)?.[0] ?? "Teksti", ote: h.replace(/^\[s\. \d+\] /, "") }));
+      if (!hits.length) huomH.push(`Hakusanaa "${q}" ei löytynyt. Kokeile sanan vartaloa.`);
+    } else {
+      const hs = kilaHits(intro, [], q);
+      secHits(hs);
+      o.push(...kilaHitsOut(hs, q));
+    }
     o.push("", src, note);
+    dok(rak, { ...kk, nakyma: "haku", osumia: osumiaK, osumat: osumatK, huomautukset: [...huomH, note] });
     return clip(o.join("\n"));
   }
 
@@ -2685,6 +3163,9 @@ async function kilaLausunto(args) {
   }
   if (annexList.length) o.push(...annexList, "");
   o.push(src, note);
+  const tekstiK = pdfBased ? (sections.length ? (total <= 15_000 ? [intro, ...sections.map((x) => `${secLabel(x)}\n${x.text}`)] : [intro]) : pages ? [pages.map((p, i) => `--- sivu ${i + 1} ---\n${p}`).join("\n\n").slice(0, KILA_TEXT_MAX)] : [intro]) : total + intro.length <= KILA_TEXT_MAX ? [intro, ...sections.map((x) => `${secLabel(x)}\n${x.text}`)] : [intro];
+  const sisK = pdfBased ? (sections.length && total > 15_000 ? kSis() : []) : total + intro.length > KILA_TEXT_MAX ? kSis() : [];
+  dok(rak, { ...kk, nakyma: sisK.length ? "sisallys" : "teksti", sisallys: sisK, liitteet: kLiitteet, teksti: tekstiK.filter(Boolean).join("\n\n") || null });
   return clip(o.join("\n"));
 }
 
@@ -2701,7 +3182,7 @@ async function loadDecision(src, year, number) {
   return parseDecision(xml);
 }
 
-async function haeRatkaisuja(args) {
+async function haeRatkaisuja(args, rak) {
   const src = asSource(args.lahde);
   const page = asPage(args.sivu);
   let start = args.alkaen_vuosi ? asYear(args.alkaen_vuosi) : undefined;
@@ -2723,9 +3204,7 @@ async function haeRatkaisuja(args) {
   };
   const list = await fetchListPage(decisionListUrl(src, params), page);
   if (!list.length) {
-    return page > 1
-      ? "Ei enempää tuloksia."
-      : "Ei osumia. Kokeile lyhyempää otsikon osaa, toista asiasanaa tai laajempaa vuosiväliä.";
+    return eiTuloksia(rak, page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile lyhyempää otsikon osaa, toista asiasanaa tai laajempaa vuosiväliä.", { haku: kr(args, "lahde", "otsikko", "asiasana", "alkaen_vuosi", "paattyen_vuosi"), sivu: page });
   }
   const items = [];
   const seen = new Set();
@@ -2745,10 +3224,17 @@ async function haeRatkaisuja(args) {
   let out = `${src.label}, hakutulokset (sivu ${page})${note}. Järjestys: vuoden ja numeron mukaan, vanhimmasta uusimpaan.\n` + rows.join("\n");
   if (list.length >= 10) out += `\n\nLisää tuloksia voi olla: hae sivu ${page + 1} tai rajaa vuosilla.`;
   out += "\n\nHae ratkaisun teksti työkalulla hae_ratkaisu (lahde, vuosi, numero).";
+  haku(rak, {
+    haku: kr(args, "lahde", "otsikko", "asiasana", "alkaen_vuosi", "paattyen_vuosi"),
+    sivu: page,
+    lisaa: list.length >= 10,
+    tulokset: items.map((it, i) => rivi({ tunnus: `${it.number}/${it.year}`, otsikko: docs[i]?.title ?? "(otsikko ei saatavilla)", paiva: docs[i]?.dateIssued ?? null, tyyppi: src.label, linkki: decisionWebUrl(src, it.year, it.number), tiedot: tiedotLista([["Diaarinumero", docs[i]?.diaryNumber]]) })),
+    huomautukset: note ? [note.trim()] : [],
+  });
   return out;
 }
 
-async function haeRatkaisu(args) {
+async function haeRatkaisu(args, rak) {
   const src = asSource(args.lahde);
   const year = asYear(args.vuosi);
   const number = asNumber(args.numero);
@@ -2764,6 +3250,7 @@ async function haeRatkaisu(args) {
   if (d.administrativeBranch) lines.push(`Hallinnonala: ${d.administrativeBranch}`);
   if (d.keywords.length) lines.push(`Asiasanat: ${d.keywords.join(", ")}`);
   lines.push(`Lähde: ${decisionWebUrl(src, year, number)}`);
+  const hdrN = lines.length;
 
   const bodyText = renderDecisionBody(d.body);
   if (bodyText) lines.push("", bodyText);
@@ -2782,6 +3269,24 @@ async function haeRatkaisu(args) {
     }
   }
   if (!bodyText && !d.pdfs.length) lines.push("", "(Ratkaisulle ei ole tekstiä Finlexin avoimessa datassa.)");
+  dok(rak, {
+    linkki: decisionWebUrl(src, year, number),
+    tunnus: `${number}/${year}`,
+    otsikko: d.title ?? null,
+    nakyma: "ratkaisu",
+    tiedot: [
+      ["Lähde", src.label],
+      ["Päivämäärä", d.dateIssued ? fmtDate(d.dateIssued) : null],
+      ["Diaarinumero", d.diaryNumber],
+      ["Ratkaisija", d.decisionMaker],
+      ["Esittelijä", d.presentingOfficial],
+      ["Toimenpide", d.typeOfMeasure],
+      ["Peruste", d.legalBasis],
+      ["Hallinnonala", d.administrativeBranch],
+      ["Asiasanat", d.keywords.length ? d.keywords.join(", ") : null],
+    ],
+    teksti: lines.slice(hdrN).join("\n").trim() || null,
+  });
   return clip(lines.join("\n"));
 }
 
@@ -2920,7 +3425,7 @@ function heTilaText(h) {
   return `${h.kuvaus}${h.tila === "ANNETTU_EK" ? "" : week}`;
 }
 
-async function haeLainvalmisteluhankkeita(args) {
+async function haeLainvalmisteluhankkeita(args, rak) {
   const page = Number.isInteger(args.sivu) && args.sivu > 0 ? args.sivu : 1;
   if (page > 20) throw new UserError("Sivuja voi selata enintään 20. Rajaa hakua.");
   const form = {};
@@ -2985,8 +3490,14 @@ async function haeLainvalmisteluhankkeita(args) {
   if (alkaen || paattyen) crit.push(`asetettu ${dateRange(alkaen, paattyen)}`);
   if (open) crit.push(`lausuntokierros käynnissä ${fmtDate(today)}`);
   const head = `Hankeikkunan hankkeet${crit.length ? ` (${crit.join(", ")})` : ""}: ${total} osumaa, sivu ${page}${open ? ", lähin määräaika ensin" : order === "osuvuus" ? ", osuvin ensin" : order === "asetettu" ? ", uusin ensin" : ", viimeksi muokattu ensin"}.`;
-  if (!rows.length) return `${head}\n\nEi tuloksia${page > 1 ? " tällä sivulla" : ""}. Kokeile toista hakusanaa tai väljempiä ehtoja.`;
+  const hkHaku = kr(args, "hakusana", "tyyppi", "laji", "tila", "vaihe", "ministerio", "alkaen", "paattyen", "lausuntokierros_auki", "jarjestys");
+  if (!rows.length) {
+    const t = `${head}\n\nEi tuloksia${page > 1 ? " tällä sivulla" : ""}. Kokeile toista hakusanaa tai väljempiä ehtoja.`;
+    haku(rak, { haku: hkHaku, sivu: page, yhteensa: total, huomautukset: [t.split("\n\n")[1]] });
+    return t;
+  }
   const out = [head, ""];
+  const hkTulokset = [];
   for (const r of rows) {
     const min = await ministryLabel(r.asettaja);
     const status = rowStatus(r);
@@ -3003,9 +3514,11 @@ async function haeLainvalmisteluhankkeita(args) {
     }
     if (r.asetettu) det.push(`asetettu ${fmtDate(r.asetettu)}`);
     if (det.length) out.push(`  ${det.join(" | ")}`);
+    hkTulokset.push(rivi({ tunnus: r.tunnus ?? null, otsikko: r.nimi ?? "(nimetön hanke)", paiva: r.asetettu ?? null, tyyppi: HK_TYYPPI_FI[r.tyyppi] ?? r.tyyppi ?? null, kuvaus: det.join(" | ") || null, linkki: r.tunnus ? projectWebUrl(r.tunnus) : null, tiedot: tiedotLista([["Ministeriö", min], ["Tila", status.join(", ")]]) }));
   }
   if (total > page * 10) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", `Hankkeen tiedot ja asiakirjat: lainvalmisteluhanke-työkalulla (hanke: tunnus). Lähde: ${HK_SOURCE}.`);
+  haku(rak, { haku: hkHaku, sivu: page, yhteensa: total, lisaa: total > page * 10, tulokset: hkTulokset });
   return clip(out.join("\n"));
 }
 
@@ -3038,7 +3551,7 @@ function docLine(d, i) {
   return `${i}. ${name ?? bits[0]}${who} (${bits.join(", ")})${file}`;
 }
 
-async function lainvalmisteluhanke(args) {
+async function lainvalmisteluhanke(args, rak) {
   const { p, others } = await loadProject(args.hanke);
   const today = finnishToday();
   const min = await ministryLabel(p.asettaja);
@@ -3054,6 +3567,8 @@ async function lainvalmisteluhanke(args) {
   if (others.length) out.push(`Samaan esitykseen liittyy myös: ${others.join(", ")}.`);
 
   const showDocsOnly = args.asiakirjatyyppi || args.laatija || args.sivu;
+  const lainTiedot = [];
+  const hkTekstit = [];
   if (!showDocsOnly) {
     const l = p.lain;
     if (l) {
@@ -3072,9 +3587,14 @@ async function lainvalmisteluhanke(args) {
       if (l.sk.length) rows.push(`Säädökset: ${l.sk.join(", ")} (teksti saados_tiedot- tai hae_pykala-työkalulla)`);
       if (l.rauennut) rows.push("Esitys on rauennut.");
       if (rows.length) out.push("", ...rows);
+      for (const r of rows) {
+        const k = r.indexOf(": ");
+        lainTiedot.push(k > 0 ? [r.slice(0, k), r.slice(k + 2)] : ["Huomio", r]);
+      }
     }
     for (const [label, text] of [["Tiivistelmä", p.tiivistelma], ["Tavoitteet", p.tavoitteet], ["Tilanne", p.tilanne], ["Vaikutukset", p.vaikutukset], ["Kuvaus", p.kuvaus]]) {
       if (text) out.push("", `${label}:`, text.length > 3000 ? `${text.slice(0, 3000)} …` : text);
+      if (text) hkTekstit.push(`${label}:\n${text.length > 3000 ? `${text.slice(0, 3000)} …` : text}`);
     }
     if (p.etapit.length) {
       out.push("", "Vaiheet:");
@@ -3134,10 +3654,29 @@ async function lainvalmisteluhanke(args) {
   } else {
     out.push("", "Hankkeelle ei ole julkaistu asiakirjoja Hankeikkunassa.");
   }
+  dok(rak, {
+    linkki: projectWebUrl(p.tunnus),
+    tunnus: p.tunnus,
+    otsikko: p.nimi ?? null,
+    nakyma: showDocsOnly ? "asiakirjat" : "yleiskuva",
+    tiedot: [
+      ["Tyyppi", HK_TYYPPI_FI[p.tyyppi] ?? p.tyyppi],
+      ["Ministeriö", min],
+      ["Tila ja vaihe", rowStatus(p).join(", ")],
+      ["Asetettu", p.asetettu ? fmtDate(p.asetettu) : null],
+      ["Alkanut", p.aloitus && p.aloitus !== p.asetettu ? fmtDate(p.aloitus) : null],
+      ["Valmistuminen", p.valmistuminen ? fmtDate(p.valmistuminen) : null],
+      ["Samaan esitykseen liittyy myös", others.length ? others.join(", ") : null],
+      ...lainTiedot,
+    ],
+    ryhmat: ryhmatRiveista(out),
+    huomautukset: p.docs.length ? [] : ["Hankkeelle ei ole julkaistu asiakirjoja Hankeikkunassa."],
+    teksti: hkTekstit.join("\n\n") || null,
+  });
   return clip(out.join("\n"));
 }
 
-async function lainvalmistelunAsiakirja(args) {
+async function lainvalmistelunAsiakirja(args, rak) {
   const { p } = await loadProject(args.hanke);
   const n = Number(args.asiakirja);
   if (!Number.isInteger(n) || n < 1 || n > p.docs.length) {
@@ -3149,17 +3688,26 @@ async function lainvalmistelunAsiakirja(args) {
   if (d.k) out.push(`Kuvaus: ${d.k}`);
   if (d.u) out.push(`Tiedosto: ${d.u}`);
   out.push(`Hanke: ${projectWebUrl(p.tunnus)} (${HK_SOURCE})`);
+  const ak = {
+    linkki: d.u || projectWebUrl(p.tunnus),
+    tunnus: p.tunnus,
+    otsikko: docLine(d, n).replace(/^\d+\.\s*/, ""),
+    tiedot: [["Hanke", p.nimi], ["Asiakirjan numero", n], ["Ryhmä", d.g.length ? d.g.join("; ") : null], ["Kuvaus", d.k], ["Tiedosto", d.u]],
+  };
   if (!d.u) {
     out.push("", "Asiakirjasta on julkaistu vain viitetiedot, ei tiedostoa.");
+    dok(rak, { ...ak, nakyma: "viitetiedot", huomautukset: [out.at(-1)] });
     return out.join("\n");
   }
   if (!docKind(d)) {
     out.push("", `Tiedoston tekstiä ei pureta (tyyppi ${d.s ?? "tuntematon"}). Avaa tiedosto linkistä.`);
+    dok(rak, { ...ak, nakyma: "ei_tekstia", huomautukset: [out.at(-1)] });
     return out.join("\n");
   }
   const t = await docText(d);
   if (!t?.text) {
     out.push("", "Tiedostosta ei saatu tekstiä (esimerkiksi skannattu PDF ilman tekstikerrosta). Avaa tiedosto linkistä.");
+    dok(rak, { ...ak, nakyma: "ei_tekstia", huomautukset: [out.at(-1)] });
     return out.join("\n");
   }
   const text = t.text;
@@ -3174,17 +3722,21 @@ async function lainvalmistelunAsiakirja(args) {
     for (let i = low.indexOf(needle); i >= 0 && hits.length < 30; i = low.indexOf(needle, i + needle.length)) hits.push(i);
     if (!hits.length) {
       out.push("", `Hakusanaa "${q}" ei löytynyt. Kokeile sanan vartaloa.`);
+      dok(rak, { ...ak, nakyma: "haku", osumia: 0, huomautukset: [out.at(-1)] });
       return out.join("\n");
     }
     out.push("", `Osumat hakusanalle "${q}" (${hits.length}${hits.length === 30 ? "+" : ""}; suluissa tekstin osa):`);
     let lastEnd = -1;
+    const osumatH = [];
     for (const i of hits) {
       const s = Math.max(0, i - 400);
       const e = Math.min(text.length, i + needle.length + 400);
       if (s < lastEnd) continue; // päällekkäinen osuma näkyy jo edellisessä
       lastEnd = e;
       out.push("", `[osa ${Math.floor(i / HK_TEXT_CHUNK) + 1}] …${text.slice(s, e).replace(/\n+/g, " ")}…`);
+      osumatH.push({ kohta: `osa ${Math.floor(i / HK_TEXT_CHUNK) + 1}`, ote: `…${text.slice(s, e).replace(/\n+/g, " ")}…` });
     }
+    dok(rak, { ...ak, nakyma: "haku", osumia: hits.length, osumat: osumatH });
     return clip(out.join("\n"));
   }
   const k = Number.isInteger(args.osa) && args.osa > 0 ? args.osa : 1;
@@ -3192,6 +3744,7 @@ async function lainvalmistelunAsiakirja(args) {
   if (parts > 1) out.push(`Osa ${k}/${parts}${k < parts ? ` (seuraava: osa ${k + 1})` : ""}.`);
   out.push("");
   out.push(text.slice((k - 1) * HK_TEXT_CHUNK, k * HK_TEXT_CHUNK));
+  dok(rak, { ...ak, nakyma: "teksti", tiedot: [...ak.tiedot, ["Osa", `${k}/${parts}`], ["Merkkejä", text.length], ["Sivuja", t.pages]], teksti: text.slice((k - 1) * HK_TEXT_CHUNK, k * HK_TEXT_CHUNK) });
   return clip(out.join("\n"));
 }
 
@@ -3228,7 +3781,7 @@ function tesStatus(c, today) {
   return "yleissitova";
 }
 
-async function haeTyoehtosopimuksia(args) {
+async function haeTyoehtosopimuksia(args, rak) {
   const all = await tesCatalog();
   const today = finnishToday();
   const q = lcFold(args.hakusana);
@@ -3236,7 +3789,12 @@ async function haeTyoehtosopimuksia(args) {
   let rows = all.filter((c) => (args.kaikki === true || c.uni !== false) && (!words.length || tesMatches(c, words)));
   rows.sort((a, b) => cmpStr(lcFold(a.title), lcFold(b.title)) || b.y - a.y);
   const head = `Yleissitovat työehtosopimukset Finlexissä${q ? ` (hakusana "${args.hakusana}")` : ""}${args.kaikki ? ", myös päättyneet" : ""}: ${rows.length} kpl.`;
-  if (!rows.length) return `${head}\n\nEi osumia. Kokeile sanan osaa (esim. "sosiaali") tai liiton nimeä, tai kaikki: true.`;
+  const tesHaku = kr(args, "hakusana", "kaikki");
+  if (!rows.length) {
+    const t = `${head}\n\nEi osumia. Kokeile sanan osaa (esim. "sosiaali") tai liiton nimeä, tai kaikki: true.`;
+    haku(rak, { haku: tesHaku, yhteensa: 0, huomautukset: [t.split("\n\n")[1]] });
+    return t;
+  }
   const out = [head, ""];
   const compact = !words.length && rows.length > 40;
   for (const c of rows) {
@@ -3251,6 +3809,11 @@ async function haeTyoehtosopimuksia(args) {
   }
   out.push("", "Sopimuksen teksti, pykälät ja soveltamisala: tyoehtosopimus-työkalulla (sopimus: tunniste, esim. \"2020/19\").");
   out.push("Lähde: Finlex, työehtosopimusten yleissitovuuspäätökset (https://www.finlex.fi/fi/viranomaiset/tyoehtosopimukset), CC BY 4.0.");
+  haku(rak, {
+    haku: tesHaku,
+    yhteensa: rows.length,
+    tulokset: rows.map((c) => rivi({ tunnus: `${c.y}/${c.n}`, otsikko: c.title, kuvaus: tesStatus(c, today), linkki: tesWebUrl(c.y, c.n), tiedot: tiedotLista([["Työnantaja", c.employer], ["Työntekijät", c.employee]]) })),
+  });
   return clip(out.join("\n"));
 }
 
@@ -3343,7 +3906,7 @@ function pageRangeText(pages, range) {
   return parts.join("\n\n");
 }
 
-async function tyoehtosopimus(args) {
+async function tyoehtosopimus(args, rak) {
   const c = await resolveTes(args.sopimus);
   const today = finnishToday();
   const doc = await tesDoc(c.y, c.n);
@@ -3351,6 +3914,13 @@ async function tyoehtosopimus(args) {
   out.push(`Työnantaja: ${c.employer ?? "?"}`, `Työntekijät: ${c.employee ?? "?"}`);
   out.push(`Tila: ${tesStatus(c, today)}.`);
   out.push(`Lähde: ${tesWebUrl(c.y, c.n)} (Finlex, CC BY 4.0)`);
+  const tk = {
+    linkki: tesWebUrl(c.y, c.n),
+    tunnus: `${c.y}/${c.n}`,
+    otsikko: c.title,
+    tiedot: [["Työnantaja", c.employer ?? "?"], ["Työntekijät", c.employee ?? "?"], ["Tila", tesStatus(c, today)]],
+  };
+  const tesDok = (nakyma, extra = {}) => dok(rak, { ...tk, nakyma, ryhmat: ryhmatRiveista(out), teksti: out.slice(5).join("\n"), ...extra });
 
   const sel = pickVersion(c, args.versio, today);
   const wantsText = args.pykala || args.hakusana || args.sivut;
@@ -3369,13 +3939,16 @@ async function tyoehtosopimus(args) {
   }
   if (!sel?.v?.f) {
     out.push("", "Päätökseen ei ole liitetty sopimustekstiä Finlexissä.");
+    tesDok("ei_tekstia", { huomautukset: [out.at(-1)] });
     return clip(out.join("\n"));
   }
   const url = tesFileUrl(c.y, c.n, sel.v.f);
   out.push(`Sopimusteksti (PDF): ${url}`);
+  tk.tiedot.push(["Sopimusteksti (PDF)", url]);
   const pdf = await pdfPages(url);
   if (!pdf?.pages?.length) {
     out.push("", "PDF:stä ei saatu tekstiä. Avaa sopimus linkistä.");
+    tesDok("ei_tekstia", { huomautukset: [out.at(-1)] });
     return clip(out.join("\n"));
   }
   const pages = pdf.pages;
@@ -3385,22 +3958,28 @@ async function tyoehtosopimus(args) {
     const hits = findSections(pages, args.pykala);
     if (!hits.length) {
       out.push("", `Pykälää ${args.pykala} ei tunnistettu sopimustekstistä. Kokeile hakusanaa tai sisällysluetteloa (ilman lisäparametreja).`);
+      tesDok("pykala", { osumia: 0, huomautukset: [out.at(-1)] });
       return clip(out.join("\n"));
     }
+    const pykStart = out.length;
     if (hits.length > 1) out.push("", `Pykälä ${args.pykala} esiintyy ${hits.length} kertaa (eri osissa, esim. työehtosopimus, palkkasopimus, liitteet).`);
     for (const h of hits) out.push("", `[PDF:n sivu ${h.page}${h.header ? `, ${h.header}` : ""}]`, h.text);
+    tesDok("pykala", { osumia: hits.length, ryhmat: [], teksti: out.slice(pykStart).join("\n").trim() });
     return clip(out.join("\n"));
   }
   if (args.hakusana) {
     const hits = textHits(pages, String(args.hakusana));
     out.push("", hits.length ? `Osumat hakusanalle "${args.hakusana}" (${hits.length}${hits.length >= 30 ? "+" : ""}):` : `Hakusanaa "${args.hakusana}" ei löytynyt. Kokeile sanan vartaloa.`);
     for (const h of hits) out.push("", h);
+    tesDok("haku", { osumia: hits.length, osumat: sivuOsumat(hits), ryhmat: [], teksti: null, huomautukset: hits.length ? [] : [`Hakusanaa "${args.hakusana}" ei löytynyt. Kokeile sanan vartaloa.`] });
     return clip(out.join("\n"));
   }
   if (args.sivut) {
     const range = parsePages(args.sivut, pages.length);
     if (!range) throw new UserError(`Anna sivut muodossa "12" tai "12-15" (sivuja ${pages.length}).`);
-    out.push("", pageRangeText(pages, range));
+    const sivutTeksti = pageRangeText(pages, range);
+    out.push("", sivutTeksti);
+    tesDok("sivut", { ryhmat: [], teksti: sivutTeksti });
     return clip(out.join("\n"));
   }
   const toc = tocLines(pages);
@@ -3410,10 +3989,11 @@ async function tyoehtosopimus(args) {
     out.push("", "Sopimuksen alku:", pages.slice(0, 3).join("\n\n").slice(0, 4000));
   }
   out.push("", "Pykälä: pykala-parametrilla (esim. \"5\"); sanahaku: hakusana; sivualue: sivut (esim. \"49-55\").");
+  tesDok("yleiskuva", { sisallys: toc.slice(0, 250).map((t) => ({ taso: 1, otsikko: t, merkkeja: null })) });
   return clip(out.join("\n"));
 }
 
-async function haeViranomaismaarayksia(args) {
+async function haeViranomaismaarayksia(args, rak) {
   const page = asPage(args.sivu);
   const params = {};
   if (args.otsikko) params.titleContains = String(args.otsikko).trim();
@@ -3424,7 +4004,9 @@ async function haeViranomaismaarayksia(args) {
     throw new UserError("Anna otsikko, asiasana tai vuosirajaus (määräyksiä on tuhansia).");
   }
   const { ids, full } = await regList(params, page);
-  if (!ids.length) return `Viranomaisten määräyksiä ei löytynyt${page > 1 ? " tältä sivulta" : ""}. Kokeile sanan osaa (esim. "omavalvont") tai väljempää rajausta.`;
+  if (!ids.length) {
+    return eiTuloksia(rak, `Viranomaisten määräyksiä ei löytynyt${page > 1 ? " tältä sivulta" : ""}. Kokeile sanan osaa (esim. "omavalvont") tai väljempää rajausta.`, { haku: kr(args, "otsikko", "asiasana", "alkaen_vuosi", "paattyen_vuosi"), sivu: page });
+  }
   const docs = await Promise.all(ids.map((id) => regDoc(id).catch(() => null)));
   const out = [`Viranomaisten määräykset (sivu ${page}, vanhimmasta uusimpaan):`, ""];
   ids.forEach((id, i) => {
@@ -3434,10 +4016,16 @@ async function haeViranomaismaarayksia(args) {
   });
   if (full) out.push("", `Lisää tuloksia voi olla: sivu ${page + 1}, tai rajaa vuosilla.`);
   out.push("", "Määräyksen teksti: viranomaismaarays-työkalulla (maarays: tunnus). Lähde: Finlex, viranomaisten määräyskokoelmat, CC BY 4.0.");
+  haku(rak, {
+    haku: kr(args, "otsikko", "asiasana", "alkaen_vuosi", "paattyen_vuosi"),
+    sivu: page,
+    lisaa: !!full,
+    tulokset: ids.map((id, i) => rivi({ tunnus: `${id.authority}/${id.y}/${id.n}`, otsikko: docs[i]?.title ?? "(otsikko ei saatavilla)", paiva: docs[i]?.entry ?? null, tyyppi: docs[i]?.type ?? null, linkki: regUrl(id.authority, id.y, id.n), tiedot: tiedotLista([["Viranomainen", docs[i]?.authority], ["Numero", docs[i]?.number]]) })),
+  });
   return clip(out.join("\n"));
 }
 
-async function viranomaismaarays(args) {
+async function viranomaismaarays(args, rak) {
   const raw = String(args.maarays ?? args.numero ?? "").trim();
   let id = null;
   const full = raw.match(/^([a-z0-9-]+)\/(\d{4})\/(\d{1,7})$/);
@@ -3468,27 +4056,49 @@ async function viranomaismaarays(args) {
   const pdfUrl = d.pdfs.length ? `${base}/${d.pdfs[0].replace(/^\.?\//, "")}` : null;
   out.push(`Lähde: ${pdfUrl ?? base} (Finlex, viranomaisten määräyskokoelmat, CC BY 4.0)`);
   out.push("Voimassaolo: Finlexin metatiedoissa ei aina ole kumoamistietoa; tarkista ajantasaisuus viranomaiselta.");
+  const mk = {
+    linkki: pdfUrl ?? base,
+    tunnus: n,
+    otsikko: d.title ?? null,
+    tiedot: [
+      ["Viranomainen", d.authority],
+      [d.type ?? "Määräys", d.number],
+      ["Diaarinumero", d.diary],
+      ["Annettu", d.issued ? fmtDate(d.issued) : null],
+      ["Voimaantulo", d.entry ? fmtDate(d.entry) : null],
+      ["Voimassa asti", d.endDate ? fmtDate(d.endDate) : null],
+      ["Asiasanat", d.keywords.length ? d.keywords.join(", ") : null],
+    ],
+    huomautukset: ["Voimassaolo: Finlexin metatiedoissa ei aina ole kumoamistietoa; tarkista ajantasaisuus viranomaiselta."],
+  };
   if (!pdfUrl) {
     if (d.bodyText.length) out.push("", d.bodyText.join("\n\n"));
     else out.push("", "(Määräykselle ei ole tekstiä Finlexin avoimessa datassa.)");
+    dok(rak, { ...mk, nakyma: "teksti", teksti: d.bodyText.length ? d.bodyText.join("\n\n") : null, huomautukset: [...mk.huomautukset, ...(d.bodyText.length ? [] : [out.at(-1)])] });
     return clip(out.join("\n"));
   }
   const pdf = await pdfPages(pdfUrl);
   if (!pdf?.pages?.length) {
     out.push("", "PDF:stä ei saatu tekstiä. Avaa määräys linkistä.");
+    dok(rak, { ...mk, nakyma: "ei_tekstia", huomautukset: [...mk.huomautukset, out.at(-1)] });
     return clip(out.join("\n"));
   }
   const pages = pdf.pages;
   out.push(`Teksti: ${pages.length} sivua, purettu PDF:stä automaattisesti.`);
+  mk.tiedot.push(["Sivuja", pages.length]);
+  const mkDok = (nakyma, extra) => dok(rak, { ...mk, nakyma, ...extra });
   if (args.hakusana) {
     const hits = textHits(pages, String(args.hakusana));
     out.push("", hits.length ? `Osumat hakusanalle "${args.hakusana}" (${hits.length}${hits.length >= 30 ? "+" : ""}):` : `Hakusanaa "${args.hakusana}" ei löytynyt. Kokeile sanan vartaloa.`);
     for (const h of hits) out.push("", h);
+    mkDok("haku", { osumia: hits.length, osumat: sivuOsumat(hits), huomautukset: [...mk.huomautukset, ...(hits.length ? [] : [`Hakusanaa "${args.hakusana}" ei löytynyt. Kokeile sanan vartaloa.`])] });
     return clip(out.join("\n"));
   }
   const range = args.sivut ? parsePages(args.sivut, pages.length) : [1, pages.length];
   if (!range) throw new UserError(`Anna sivut muodossa "3" tai "3-6" (sivuja ${pages.length}).`);
-  out.push("", pageRangeText(pages, range));
+  const sivutM = pageRangeText(pages, range);
+  out.push("", sivutM);
+  mkDok("teksti", { teksti: sivutM });
   return clip(out.join("\n"));
 }
 
@@ -3499,7 +4109,7 @@ const KRIL_TEXT_MAX = 40_000;
 const KRIL_NOTE =
   "Kuluttajariitalautakunnan ratkaisu on suositus, ei sitova tuomio. Se koskee yksittäistä tapausta ja antamisajan säännöksiä; tarkista voimassa oleva laki hae_pykala-työkalulla (esim. kuluttajansuojalaki 38/1978). Päivä on sivustolle julkaisun päivä, joka vanhoissa ratkaisuissa ei välttämättä ole ratkaisupäivä.";
 
-async function haeKrilRatkaisuja(args) {
+async function haeKrilRatkaisuja(args, rak) {
   const query = String(args.hakusana ?? "").trim();
   const page = args.sivu === undefined ? 1 : Number(args.sivu);
   if (!Number.isInteger(page) || page < 1 || page > 100) throw new UserError("sivu: 1–100.");
@@ -3522,6 +4132,11 @@ async function haeKrilRatkaisuja(args) {
     const out = [`Kuluttajariitalautakunnan ratkaisujen teemat (${themes.length}):`];
     for (const t of themes) out.push(`- ${t.name}: ${t.count}`);
     out.push("", "Hae ratkaisuja hakusanalla, teemalla tai vuosilla. Kaikilla ratkaisuilla ei ole teemaa, joten hakusana kattaa enemmän.", src);
+    haku(rak, {
+      yhteensa: themes.length,
+      tulokset: themes.map((t) => rivi({ otsikko: t.name, tyyppi: "teema", tiedot: [{ nimi: "Ratkaisuja", arvo: String(t.count) }] })),
+      huomautukset: ["Hae ratkaisuja hakusanalla, teemalla tai vuosilla. Kaikilla ratkaisuilla ei ole teemaa, joten hakusana kattaa enemmän."],
+    });
     return out.join("\n");
   }
   const r = await searchDecisions({ query, themeId: theme?.id, from, to, page });
@@ -3531,10 +4146,18 @@ async function haeKrilRatkaisuja(args) {
   for (const h of r.items) out.push("", `${fmtDate(h.date) ?? "?"} · ${h.themes.join(", ") || "ei teemaa"} · ${h.title}`, `  tunnus: ${h.slug}`);
   if (r.pages > page) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", "Lue ratkaisu kril_ratkaisu-työkalulla (tunnus; osa, hakusana).", "Ratkaisu on lautakunnan suositus yksittäisessä tapauksessa, ei sitova.", src);
+  haku(rak, {
+    haku: kr(args, "hakusana", "teema", "vuosi", "alkaen_vuosi", "paattyen_vuosi", "sivu"),
+    sivu: page,
+    yhteensa: r.total ?? null,
+    lisaa: r.pages > page,
+    tulokset: r.items.map((h) => rivi({ tunnus: h.slug, otsikko: h.title, paiva: h.date ?? null, tyyppi: h.themes.join(", ") || null })),
+    huomautukset: r.items.length ? [] : [out[1]],
+  });
   return clip(out.join("\n"));
 }
 
-async function krilRatkaisu(args) {
+async function krilRatkaisu(args, rak) {
   const slug = krilSlug(args.tunnus);
   if (!slug) throw new UserError("Anna tunnus hae_kril_ratkaisuja-työkalun tuloksesta (esim. \"lahjakortin-voimassaolo\") tai osoite https://www.kuluttajariita.fi/paatokset/...");
   const d = await decisionBySlug(slug);
@@ -3544,6 +4167,14 @@ async function krilRatkaisu(args) {
   const tail = ["", KRIL_NOTE, `Lähde: ${d.link} (${KRIL_SRC})`];
   const toc = d.sections.length ? [`Osat: ${d.sections.map((x) => x.title).join(" | ")}`] : [];
   const parts = [...(d.intro ? [{ title: "Alku", text: d.intro }] : []), ...d.sections];
+  const kk = {
+    linkki: d.link,
+    tunnus: slug,
+    otsikko: d.title,
+    tiedot: [["Julkaistu", fmtDate(d.date)], ["Teema", d.themes.length ? d.themes.join(", ") : null], ["Asiasanat", d.keywords.length ? d.keywords.join(", ") : null]],
+    huomautukset: [KRIL_NOTE],
+    sisallys: d.sections.map((x) => ({ taso: 1, otsikko: x.title, merkkeja: x.text.length })),
+  };
 
   if (args.hakusana !== undefined && String(args.hakusana).trim()) {
     const q = String(args.hakusana).trim();
@@ -3558,6 +4189,7 @@ async function krilRatkaisu(args) {
       for (const e of h.ex) out.push(`  ${e}`);
     }
     if (!hits.length) out.push("Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa.");
+    dok(rak, { ...kk, nakyma: "haku", osumia: hits.reduce((s, h) => s + h.n, 0), osumat: otteet(hits), huomautukset: [...(hits.length ? [] : ["Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa."]), KRIL_NOTE] });
     return clip([...out, ...tail].join("\n"));
   }
 
@@ -3565,11 +4197,13 @@ async function krilRatkaisu(args) {
   const cut = (t) => (t.length > KRIL_TEXT_MAX ? `${t.slice(0, KRIL_TEXT_MAX)}\n… (katkaistu; lue osa kerrallaan parametrilla osa)` : t);
   if (want === "kaikki" || (!d.sections.length && !want)) {
     const body = d.sections.length ? parts.map((x) => `${x.title}\n${x.text}`).join("\n\n") : d.text;
+    dok(rak, { ...kk, nakyma: "teksti", teksti: cut(body) });
     return clip([...head, ...toc, "", cut(body), ...tail].join("\n"));
   }
   if (want) {
     const found = parts.filter((x) => x.title.toLowerCase().includes(want));
     if (!found.length) throw new UserError(`Osaa "${args.osa}" ei löytynyt. ${toc[0] ?? "Ratkaisussa ei ole otsikoituja osia; käytä osa: \"kaikki\"."}`);
+    dok(rak, { ...kk, nakyma: "osa", teksti: found.map((x) => `${x.title}\n${cut(x.text)}`).join("\n\n") });
     return clip([...head, ...toc, "", ...found.flatMap((x) => [x.title, cut(x.text), ""]), ...tail].join("\n"));
   }
   const overview = parts.filter((x) => KRIL_OVERVIEW.test(x.title));
@@ -3577,6 +4211,7 @@ async function krilRatkaisu(args) {
   const out = [...head, ...toc, ""];
   for (const x of shown) out.push(x.title, cut(x.text), "");
   out.push(overview.length ? "Muut osat (esim. vaatimukset, vastaus, perustelut): parametri osa tai osa: \"kaikki\"." : "Yleiskuvan osia ei tunnistettu; muut osat parametrilla osa tai osa: \"kaikki\".");
+  dok(rak, { ...kk, nakyma: "yleiskuva", teksti: shown.map((x) => `${x.title}\n${cut(x.text)}`).join("\n\n") || null });
   return clip([...out, ...tail].join("\n"));
 }
 
@@ -3602,7 +4237,7 @@ function menCut(text, link) {
   return `${text.slice(0, at > MEN_BLOCK_MAX - 200 ? at : MEN_BLOCK_MAX)} …\n(Lohko katkaistu noin 4 000 merkkiin. Koko teksti: ${link})`;
 }
 
-async function haeMenLausuntoja(args) {
+async function haeMenLausuntoja(args, rak) {
   const query = String(args.hakusana ?? "").trim();
   if (query.length > MEN_QUERY_MAX) throw new UserError(`hakusana: enintään ${MEN_QUERY_MAX} merkkiä.`);
   const page = args.sivu === undefined ? 1 : Number(args.sivu);
@@ -3658,6 +4293,16 @@ async function haeMenLausuntoja(args) {
     out.push("", "Mediat:");
     for (const [n, c] of sum(tax.media)) out.push(`- ${n}: ${c}`);
     out.push("", "Hae lausuntoja hakusanalla, ratkaisulla, artiklalla, medialla tai vuosilla. Kaikkia lausuntoja ei ole luokiteltu, joten hakusana kattaa enemmän.", src);
+    const lk = (nimi, arvo, tyyppi) => rivi({ otsikko: nimi, tyyppi, tiedot: [{ nimi: "Lausuntoja", arvo: String(arvo) }] });
+    haku(rak, {
+      yhteensa: total,
+      tulokset: [
+        ...sum(tax.decisions).map(([n, c]) => lk(n, c, "ratkaisu")),
+        ...tax.icc.filter((t) => t.count > 0).sort((a, b) => b.count - a.count).slice(0, 14).map((t) => lk(shortArticle(t.name), t.count, "ICC-artikla")),
+        ...sum(tax.media).map(([n, c]) => lk(n, c, "media")),
+      ],
+      huomautukset: ["Hae lausuntoja hakusanalla, ratkaisulla, artiklalla, medialla tai vuosilla. Kaikkia lausuntoja ei ole luokiteltu, joten hakusana kattaa enemmän."],
+    });
     return out.join("\n");
   }
   const r = await menSearch({ query, decisionIds, iccIds, mediaIds, yearIds, page, tax });
@@ -3684,10 +4329,18 @@ async function haeMenLausuntoja(args) {
   }
   if (r.pages > page && r.items.length) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", "Lue lausunto men_lausunto-työkalulla (tunnus tai numero; lohko, hakusana).", "Lausunto on itsesääntelyelimen suositusluonteinen kannanotto, ei sitova eikä viranomaispäätös.", src);
+  haku(rak, {
+    haku: kr(args, "hakusana", "ratkaisu", "artikla", "media", "vuosi", "alkaen_vuosi", "paattyen_vuosi", "sivu"),
+    sivu: page,
+    yhteensa: r.total ?? null,
+    lisaa: r.pages > page && r.items.length > 0,
+    tulokset: r.items.map((h) => rivi({ tunnus: h.slug, otsikko: h.title, paiva: h.date ?? null, tyyppi: h.decisions.join(", ") || null, kuvaus: h.summary ? (h.summary.length > 400 ? `${h.summary.slice(0, 400).replace(/\s+\S*$/, "")} …` : h.summary) : null, tiedot: tiedotLista([["Media", h.media.join(", ")], ["Artiklat", h.articles.map(shortArticle).join(" | ")]]) })),
+    huomautukset: r.items.length ? [] : [out[out.length - 1]],
+  });
   return clip(out.join("\n"));
 }
 
-async function menLausunto(args) {
+async function menLausunto(args, rak) {
   const id = parseMenId(args.tunnus);
   if (!id) throw new UserError("Anna lausunnon numero (esim. \"MEN 43/2026\"), tunnus hae_men_lausuntoja-työkalun tuloksesta (esim. \"men-43-2026-soluni-oy\") tai osoite https://kauppakamari.fi/men-...");
   const label = id.slug ?? `MEN ${id.num}/${id.year}`;
@@ -3708,6 +4361,22 @@ async function menLausunto(args) {
     return subs.length ? `${x.title} (alalohkot: ${subs.join(", ")})` : x.title;
   });
   const toc = tocItems.length ? ["", `Lohkot: ${tocItems.join(" | ")}`] : [];
+  const mk = {
+    linkki: d.link,
+    tunnus: slug,
+    otsikko: d.title,
+    tiedot: [
+      ["Julkaistu", fmtDate(d.date)],
+      ["Lausuntovuosi", d.years.length ? d.years.join(", ") : null],
+      ["Ratkaisu", d.decisions.length ? d.decisions.join(", ") : null],
+      ["ICC-artiklat", d.articles.length ? d.articles.map(shortArticle).join(" | ") : null],
+      ["Media", d.media.length ? d.media.join(", ") : null],
+      ["Tiivistelmä", d.summary],
+      ...d.info.map((x) => [x.label, x.value]),
+    ],
+    huomautukset: [MEN_NOTE],
+    sisallys: d.sections.map((x) => ({ taso: x.level, otsikko: x.title, merkkeja: x.text.length })),
+  };
   const tail = [
     "",
     MEN_NOTE,
@@ -3739,6 +4408,7 @@ async function menLausunto(args) {
       shown += h.ex.length;
     }
     if (!hits.length) out.push("Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa.");
+    dok(rak, { ...mk, nakyma: "haku", osumia: hits.reduce((s, h) => s + h.n, 0), osumat: otteet(hits), huomautukset: [...(hits.length ? [] : ["Ei osumia. Haku on kirjaimellinen: kokeile sanan vartaloa."]), MEN_NOTE] });
     return clip([...out, ...tail].join("\n"));
   }
 
@@ -3748,12 +4418,14 @@ async function menLausunto(args) {
     if (!x) throw new UserError(`Lohkoa "${want}" ei löytynyt. ${toc[1] ?? "Lausunnossa ei ole otsikoituja lohkoja; lue teksti lähteen sivulta."}`);
     const subs = d.sections.filter((s) => s.level === 2 && s.parent === x.title).map((s) => s.title);
     const note = subs.length && x.text.length > MEN_BLOCK_MAX ? [`Alalohkot voi lukea erikseen: ${subs.join(", ")}.`] : [];
+    dok(rak, { ...mk, nakyma: "lohko", tiedot: [...mk.tiedot, ["Lohko", x.title]], teksti: menCut(x.text, d.link) });
     return clip([...head, ...toc, "", x.title, menCut(x.text, d.link), ...note, ...tail].join("\n"));
   }
   const ov = overviewSection(d.sections);
   const out = [...head, ...toc];
   if (ov) out.push("", ov.title, menCut(ov.text, d.link));
   out.push("", "Muut lohkot (esim. lausuntopyyntö, markkinointi, markkinoijan vastaus): parametri lohko, yksi kerrallaan.");
+  dok(rak, { ...mk, nakyma: "yleiskuva", teksti: ov ? `${ov.title}\n${menCut(ov.text, d.link)}` : null });
   return clip([...out, ...tail].join("\n"));
 }
 
@@ -3792,16 +4464,47 @@ const HANDLERS = {
   men_lausunto: menLausunto,
 };
 
+/** Rakenteinen tulos: data sovitetaan skeemaan ja rajataan (teksti on jo muodostettu täydestä datasta). */
+function rakenne(name, data) {
+  const d = mahduta(sovita(data, TULOSSKEEMAT[name]));
+  if (d?.lahde) d.lahde.haettu = new Date().toISOString();
+  return d;
+}
+
+/** Rakenteinen virhe { virhe: { koodi, viesti } }; viesti on sama kuin virheen teksti. */
+export function virheTulos(name, teksti, koodi) {
+  const tulos = { isError: true, content: [{ type: "text", text: teksti }] };
+  if (TULOSSKEEMAT[name]) {
+    try {
+      tulos.structuredContent = rakenne(name, { virhe: { koodi, viesti: teksti } });
+    } catch {
+      tulos.structuredContent = { virhe: { koodi, viesti: String(teksti).slice(0, 2000) } };
+    }
+  }
+  return tulos;
+}
+
 export async function callTool(name, args = {}) {
   const fn = HANDLERS[name];
   if (!fn) return { isError: true, content: [{ type: "text", text: `Tuntematon työkalu: ${name}` }] };
+  // rak.data: työkalu kirjaa tähän rakenteisen tuloksen tekstin rinnalle; tekstiin se ei vaikuta.
+  const rak = { name, data: null };
   try {
-    const text = await fn(args ?? {});
-    return { content: [{ type: "text", text }] };
+    const text = await fn(args ?? {}, rak);
+    const tulos = { content: [{ type: "text", text }] };
+    try {
+      if (rak.data === null) throw new Error("rakenne puuttuu");
+      tulos.structuredContent = rakenne(name, rak.data);
+    } catch {
+      // Rakenteen muodostus epäonnistui: teksti säilyy, rakenne kertoo virheen (ei hiljaista puutetta).
+      tulos.structuredContent = { virhe: { koodi: "yleinen", viesti: "Rakenteisen tuloksen muodostus epäonnistui; katso teksti." } };
+    }
+    return tulos;
   } catch (e) {
+    let koodi = "lahde";
     const msg =
       e instanceof UserError
-        ? e.message
+        ? ((koodi = e.koodi), e.message)
         : e instanceof EduskuntaError
           ? `Eduskunnan rajapinnan haku epäonnistui: ${e.message}. Yritä hetken päästä uudelleen.`
           : e instanceof KilaError
@@ -3811,7 +4514,7 @@ export async function callTool(name, args = {}) {
           : e instanceof MenError
           ? `Mainonnan eettisen neuvoston lausuntojen haku kauppakamari.fi:stä epäonnistui: ${e.message}. Yritä hetken päästä uudelleen.`
           : e instanceof OhjeUserError
-          ? e.message
+          ? ((koodi = "syote"), e.message)
           : e instanceof OhjeError
           ? `Ohjeen haku viranomaisen sivustolta epäonnistui: ${e.message}. Yritä hetken päästä uudelleen.`
           : e instanceof TiedoteError
@@ -3824,9 +4527,9 @@ export async function callTool(name, args = {}) {
     if (msg === null) {
       // Odottamaton poikkeus: sisäistä tekstiä ei näytetä eikä kirjata (voi sisältää rajapintojen tietoja).
       console.error("tyokalu:", name, e?.name ?? "virhe");
-      return { isError: true, content: [{ type: "text", text: YLEINEN_VIRHE }] };
+      return virheTulos(name, YLEINEN_VIRHE, "yleinen");
     }
-    return { isError: true, content: [{ type: "text", text: msg }] };
+    return virheTulos(name, msg, koodi);
   }
 }
 

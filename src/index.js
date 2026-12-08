@@ -1,8 +1,8 @@
 // Finlex MCP -palvelin Cloudflare Workersissa (Streamable HTTP, tilaton, JSON-vastaukset).
 
-import { TOOLS, callTool } from "./tools.js";
+import { TOOLS, callTool, virheTulos } from "./tools.js";
 
-const SERVER_INFO = { name: "finlex", version: "1.16.5" };
+const SERVER_INFO = { name: "finlex", version: "1.17.0" };
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS = `Tämä liitin hakee Suomen säädösten sanatarkan tekstin suoraan Finlexin avoimesta datasta (oikeusministeriö) sekä lakien valmistelun ministeriöissä (Hankeikkuna) ja eduskuntakäsittelyn asiakirjat Eduskunnan avoimesta datasta. Lisäksi se hakee hallituksen esitykset, viranomaisten tiedotteet, ohjeet, määräykset ja ratkaisut, Verohallinnon syventävät vero-ohjeet, yleissitovat työehtosopimukset sekä kirjanpitolautakunnan (KILA), Kuluttajariitalautakunnan ja Mainonnan eettisen neuvoston (MEN) kannanotot.
@@ -133,18 +133,10 @@ async function handleMessage(msg, ctx = {}) {
     case "tools/list":
       return ok(msg.id, { tools: TOOLS });
     case "tools/call": {
-      if (!(await withinLimits(ctx))) {
-        return ok(msg.id, {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: "Liian monta hakua lyhyessä ajassa. Odota noin minuutti ja yritä uudelleen.",
-            },
-          ],
-        });
-      }
       const name = params?.name;
+      if (!(await withinLimits(ctx))) {
+        return ok(msg.id, virheTulos(name, "Liian monta hakua lyhyessä ajassa. Odota noin minuutti ja yritä uudelleen.", "raja"));
+      }
       const result = await callTool(name, params?.arguments ?? {});
       return ok(msg.id, result);
     }
