@@ -39,6 +39,8 @@ Kaikissa tekstityökaluissa:
 - `versio`: aiempi ajantasainen versio muutossäädöksen numerolla, esim. `448/2024`
 - `kieli`: `fin` (oletus) tai `swe`
 
+**Rakenteinen tulos.** Jokaisella työkalulla on tulosskeema (`outputSchema`), ja vastauksessa on tekstin rinnalla rakenteinen tulos (`structuredContent`): lähde-olio `{ nimi, linkki, haettu }`, listat ja kentät nimettyinä. Tulosmuotoja on kolme: haku (tulosluettelo), asiakirja (yksi säädös, esitys, asiakirja, ohje tai ratkaisu; teksti kentässä `teksti`) ja äänestykset. Rakenteinen tulos on tiivis: merkkijonot rajataan (säädöksen ja asiakirjan teksti 50 000 merkkiin, muut lyhyemmiksi), listat 40-400 alkioon ja koko tulos noin 60 000 merkkiin. Virhe on `{ virhe: { koodi, viesti } }`, ja koodi on `syote`, `ei_loydy`, `raja`, `lahde` tai `yleinen`.
+
 ## Miten ajantasaisuus kerrotaan
 
 - Jokaisen vastauksen alussa kerrotaan, onko teksti ajantasainen vai alkuperäinen, mihin muutossäädökseen asti se on ajantasaistettu ja Finlex-linkki.
@@ -80,6 +82,7 @@ Kaikissa tekstityökaluissa:
 ```
 npm install
 npm test          # savutesti oikeaa Finlexiä vasten (Node 20+)
+node test/offline.mjs   # verkottomat tarkistukset, myös rakenteinen tulos
 npm run dev       # paikallinen Worker osoitteessa http://localhost:8787/mcp
 ```
 
