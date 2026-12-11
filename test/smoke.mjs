@@ -398,8 +398,8 @@ check(menCacheTtl([], 30 * 86400) === 3600 && menCacheTtl(null, 86400) === 3600 
 {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
-  const idx = readFileSync(new URL("../src/index.js", import.meta.url), "utf8").match(/SERVER_INFO = \{ name: "finlex", version: "([^"]+)" \}/)?.[1];
-  check(pkg === "1.17.0" && lock.version === pkg && lock.packages?.[""]?.version === pkg && idx === pkg && init.result?.serverInfo?.version === pkg, `versio ${pkg} kolmessa paikassa`);
+  // src/index.js lukee version package.jsonista (runkosiirto 1.18.0), joten kolmas paikka on palvelimen tiedot.
+  check(pkg === "1.18.0" && lock.version === pkg && lock.packages?.[""]?.version === pkg && init.result?.serverInfo?.version === pkg, `versio ${pkg} package.jsonissa, lukossa ja palvelimen tiedoissa`);
 }
 
 // Rakenteinen tulos (v1.17.0): outputSchema kaikilla työkaluilla ja oikean Finlexin vastaukset skeeman mukaisia.
