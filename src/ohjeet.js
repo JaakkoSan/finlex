@@ -2,9 +2,9 @@
 // - Traficom: Kyberturvallisuuskeskuksen sivusto (kyberturvallisuuskeskus.fi), osiot
 //   viestintaverkkojen ja -palveluiden sääntely, tunnistus- ja luottamuspalveluiden sääntely sekä
 //   ohjeet ja oppaat. robots.txt sallii kaiken; sivut luetellaan sivukartasta.
-// - Tietosuojavaltuutetun toimisto (tietosuoja.fi): robots.txt kieltää /haku/, /-/q/ ja /web/ ja
-//   pyytää 5 sekunnin viivettä (Crawl-delay), joten tietosuoja.fi:stä haetaan enintään yksi sivu
-//   kutsua kohden. Ohjesivut luetellaan etusivun valikosta.
+// - Tietosuojavaltuutetun toimisto (www.tietosuoja.fi, uusittu sivusto joulukuussa 2026; vanhat tietosuoja.fi-osoitteet
+//   ohjautuvat sinne): robots.txt kieltää vain /wp/wp-admin/ (tarkistettu 27.12.2026). Hakusivuja ei silti haeta.
+//   Ohjesivut luetellaan etusivun valikosta.
 // - KKV (kkv.fi): robots.txt kieltää vain /wp-admin/. Haku WordPressin vakiorajapinnalla
 //   (/wp-json/wp/v2/search, joka hakee sivujen otsikoista), päätökset sivukartasta.
 // - PRH (prh.fi): ei robots.txt:tä, sivukarttaa eikä RSS:ää. Sivuvalikko ladataan sisäisestä
@@ -27,7 +27,7 @@ export class OhjeUserError extends Error {}
 
 export const AUTHORITIES = {
   traficom: { name: "Liikenne- ja viestintävirasto Traficom, Kyberturvallisuuskeskus", short: "Traficom", base: "https://www.kyberturvallisuuskeskus.fi" },
-  tietosuoja: { name: "Tietosuojavaltuutetun toimisto", short: "Tietosuojavaltuutettu", base: "https://tietosuoja.fi" },
+  tietosuoja: { name: "Tietosuojavaltuutetun toimisto", short: "Tietosuojavaltuutettu", base: "https://www.tietosuoja.fi" },
   kkv: { name: "Kilpailu- ja kuluttajavirasto (KKV)", short: "KKV", base: "https://www.kkv.fi" },
   prh: { name: "Patentti- ja rekisterihallitus (PRH)", short: "PRH", base: "https://www.prh.fi" },
 };
@@ -142,7 +142,7 @@ async function robotsFor(origin) {
 // ---------- Haku ----------
 
 // Hakusivuja ei haeta, vaikka robots.txt kieltää vain kauttaviivaan päättyvän muodon (/haku/).
-const EXTRA_DISALLOW = [["tietosuoja.fi", /^\/(haku|sv\/sok|en\/search)(\/|$)/i]];
+const EXTRA_DISALLOW = [[/^(www\.)?tietosuoja\.fi$/, /^\/(haku|sv\/sok|en\/search)(\/|$|\?)|[?&]s=/i]];
 
 const LAST_FETCH = new Map(); // verkkotunnus -> viimeisimmän haun aika (ms), Crawl-delay-viivettä varten
 
@@ -161,7 +161,7 @@ async function checkUrl(u, budget) {
     throw new OhjeUserError(`Verkkotunnusta ${u.hostname} ei haeta. Ohjeita luetaan vain sivustoilta kyberturvallisuuskeskus.fi (Traficom), tietosuoja.fi, kkv.fi ja prh.fi.`);
   }
   const robots = await robotsFor(u.origin);
-  if (!robotsAllows(robots, `${u.pathname}${u.search}`) || EXTRA_DISALLOW.some(([h, re]) => h === u.hostname && re.test(u.pathname))) {
+  if (!robotsAllows(robots, `${u.pathname}${u.search}`) || EXTRA_DISALLOW.some(([h, re]) => h.test(u.hostname) && re.test(`${u.pathname}${u.search}`))) {
     throw new OhjeUserError(`Sivuston robots.txt kieltää automaattisen haun osoitteesta ${u.pathname}. Lue sivu selaimella: ${u.href}`);
   }
   if (robots.delay > 0) {
@@ -320,12 +320,7 @@ function contentArea(auth, html) {
   if (auth === "kkv") return sliceBetween(html, /<article\b/i, /<\/article>/i) ?? sliceBetween(html, /<main\b/i, /<\/main>/i);
   if (auth === "prh") return sliceBetween(html, /class="[^"]*prh-sisaltoalue/i, /<\/main>/i);
   if (auth === "tietosuoja") {
-    let a = sliceBetween(html, /<h1\b/i, /<footer\b/i);
-    if (!a) return null;
-    // Sivun lopun oikopolut ja sivuvalikot eivät kuulu ohjeeseen.
-    const cut = a.search(/data-analytics-asset-title="Alasivut - Oikopolkuja"|class="[^"]*portlet-navigation/i);
-    if (cut > 0) a = a.slice(0, Math.max(0, a.lastIndexOf("<", cut)));
-    return a;
+    return sliceBetween(html, /<h1\b/i, /<\/main>/i);
   }
   return null;
 }
@@ -492,32 +487,33 @@ async function traficomList(budget) {
 }
 
 // Tietosuoja.fi:n valikon sivut, jotka eivät ole ohjeita (viraston omat asiat).
-const TS_SKIP = /\/(etusivu|fi|haku|ajankohtaista|uutiset-tiedotteet|blogi|medialle|uutiskirje|sahkoinen-asiointi.*|yhteystiedot|puhelinneuvonta|kirjaamo|tietosuojavastaava|luentopyynnot|saavutettavuusseloste|tietosuojakaytantomme|evasteet|asiointi-.*|tyohakemuksen-jattaminen|tietosuojavaltuutetun-toimisto-tyopaikkana|tyontekijatarinoita|toimintakertomus-\d+|arkisto|asiakirjajulkisuuskuvaus|tietojen-luovuttaminen|tietosuojavastaavien-henkilotietojen-kasittely|toimivaltaamme-kuuluvien-asioiden-kasittely|tietosuojaoikeutesi-ja-oikeusturva|toiminta-ja-tavoitteet)$/;
+const TS_SKIP = /^\/(ajankohtaista|sv|en|se|sme|smn|sms|app|feed)(\/|$)|\/(etusivu|fi|haku|ajankohtaista|uutiset-tiedotteet|blogi|medialle|uutiskirje|sahkoinen-asiointi.*|yhteystiedot|puhelinneuvonta|kirjaamo|tietosuojavastaava|luentopyynnot|saavutettavuusseloste|tietosuojakaytantomme|evasteet|asiointi-.*|tyohakemuksen-jattaminen|tietosuojavaltuutetun-toimisto-tyopaikkana|tyontekijatarinoita|toimintakertomus-\d+|arkisto|asiakirjajulkisuuskuvaus|tietojen-luovuttaminen|tietosuojavastaavien-henkilotietojen-kasittely|toimivaltaamme-kuuluvien-asioiden-kasittely|tietosuojaoikeutesi-ja-oikeusturva|toiminta-ja-tavoitteet)$/;
 
 /** Tietosuojavaltuutettu: ohjesivut etusivun valikosta (yksi haku). */
 async function tietosuojaList(budget) {
-  const key = "https://tietosuoja.fi/etusivu?_ohjelista=1";
+  const key = "https://www.tietosuoja.fi/?_ohjelista=2";
   let list = await cacheGetJson(key);
   if (!list) {
-    const r = await fetchOhje("https://tietosuoja.fi/etusivu", { ttl: DAY, budget });
+    const r = await fetchOhje("https://www.tietosuoja.fi/", { ttl: DAY, budget });
     const seen = new Set();
     list = [];
     for (const m of (r?.text ?? "").matchAll(/<a\b[^>]*?href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
       let u;
       try {
-        u = new URL(decode(m[1]), "https://tietosuoja.fi/");
+        u = new URL(decode(m[1]), "https://www.tietosuoja.fi/");
       } catch {
         continue;
       }
-      if (u.hostname !== "tietosuoja.fi" || u.search || u.pathname.startsWith("/-/") || u.pathname === "/" || TS_SKIP.test(u.pathname)) continue;
-      if (/^\/(sv|en|web|haku)(\/|$)/.test(u.pathname)) continue;
+      if (u.hostname !== "www.tietosuoja.fi" || u.search || u.pathname === "/" || TS_SKIP.test(u.pathname.replace(/\/$/, ""))) continue;
       const t = stripTags(m[2]);
       if (!t || seen.has(u.pathname)) continue;
       seen.add(u.pathname);
       const type = /^\/usein-kysyttya/.test(u.pathname) ? "ohje" : /ratkaisut|euroopan-tietosuojaneuvoston-ohjeet|yleistiedoksiannot/.test(u.pathname) ? "paatos" : "ohje";
-      list.push({ url: `https://tietosuoja.fi${u.pathname}`, title: t, type });
+      list.push({ url: `https://www.tietosuoja.fi${u.pathname}`, title: t, type });
     }
-    if (list.length) await cachePutJson(key, list, DAY);
+    // Tyhjä luettelo tarkoittaa, että sivuston rakenne on muuttunut, ei että ohjeita ei ole.
+    if (!list.length) throw new OhjeError("Tietosuojavaltuutetun sivuvalikkoa ei voitu tulkita; hae ohje sivulta https://www.tietosuoja.fi/", 0);
+    await cachePutJson(key, list, DAY);
   }
   return list;
 }

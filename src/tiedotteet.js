@@ -7,7 +7,8 @@
 //   tietoa-verohallinnosta/sahkoinen-asiointi/verofi-search-api-documentation.pdf). Vero.fi:n
 //   sisältökuvauksen mukaan ohjeita saa hakea koneellisesti myös rajapinnan kautta ja esittää
 //   ulkoisissa palveluissa; robots.txt ei rajoita (tarkistettu 11.11.2026).
-// - Tietosuojavaltuutettu: https://tietosuoja.fi/etusivu/-/asset_publisher/GcYqYm2ssJIz/rss (etusivun RSS-linkki)
+// - Tietosuojavaltuutettu: https://www.tietosuoja.fi/feed/rss-feed?post_type=ajankohtaiset (etusivun RSS-linkki; sivusto
+//   uusittiin joulukuussa 2026, vanha syöte vastaa 404). Syötteessä on myös ruotsin- ja englanninkieliset, ne ohitetaan.
 // - Kyberturvallisuuskeskus (Traficom): https://www.kyberturvallisuuskeskus.fi/feed/rss/fi (kaikki ajankohtaiset)
 // - KKV: https://www.kkv.fi/feed/?post_type=current-cpt&post_parent=1392 (ajankohtaista-sivun RSS-linkki)
 //   (lisätty 12.11.2026; tekstit luetaan ohjeet.js:n kautta, joka noudattaa robots.txt:tä)
@@ -38,7 +39,7 @@ export const FEEDS = {
   lvv: { name: "Lupa- ja valvontavirasto (tiedotteet STT Infossa)", short: "LVV", url: "https://www.sttinfo.fi/rss/releases/latest?publisherId=69821631", text: true },
   vero: { name: "Verohallinto, uutiset", short: "Vero", url: "https://www.vero.fi/api/rss/news/fi", text: true },
   vero_ohjeet: { name: "Verohallinto, syventävät vero-ohjeet", short: "Vero-ohje", url: "https://www.vero.fi/api/rss/preciseinformation/fi", text: true },
-  tietosuoja: { name: "Tietosuojavaltuutetun toimisto, ajankohtaista", short: "Tietosuoja", url: "https://tietosuoja.fi/etusivu/-/asset_publisher/GcYqYm2ssJIz/rss", text: true },
+  tietosuoja: { name: "Tietosuojavaltuutetun toimisto, ajankohtaista", short: "Tietosuoja", url: "https://www.tietosuoja.fi/feed/rss-feed?post_type=ajankohtaiset", skip: /^https:\/\/www\.tietosuoja\.fi\/(sv|en|se|sme|smn|sms)\//, text: true },
   kyber: { name: "Traficomin Kyberturvallisuuskeskus, ajankohtaista", short: "Kyber", url: "https://www.kyberturvallisuuskeskus.fi/feed/rss/fi", text: true },
   kkv: { name: "Kilpailu- ja kuluttajavirasto (KKV), ajankohtaista", short: "KKV", url: "https://www.kkv.fi/feed/?post_type=current-cpt&post_parent=1392", text: true },
 };
@@ -63,11 +64,11 @@ export const HVA_FEEDS = {
   paijat_hame: { name: "Päijät-Hämeen hyvinvointialue", short: "HVA Päijät-Häme", url: STT(69820870) },
   kymenlaakso: { name: "Kymenlaakson hyvinvointialue", short: "HVA Kymenlaakso", url: STT(69820505) },
   etela_karjala: { name: "Etelä-Karjalan hyvinvointialue", short: "HVA Etelä-Karjala", url: "https://www.ekhva.fi/kategoria/mediatiedotteet/feed/", page: WP_BLOCKS },
-  pohjois_savo: { name: "Pohjois-Savon hyvinvointialue", short: "HVA Pohjois-Savo", url: "https://pshyvinvointialue.fi/fi/ajankohtaiset/-/asset_publisher/inTIi74Lb5G8/rss", page: { head: '<div class="pshva_topic-page">', start: ['<div class="pshva_topic-page">', "</h1>"], end: ["</main>"] } },
+  pohjois_savo: { name: "Pohjois-Savon hyvinvointialue", short: "HVA Pohjois-Savo", web: "https://pshyvinvointialue.fi/fi/ajankohtaiset", url: "https://pshyvinvointialue.fi/fi/ajankohtaiset/-/asset_publisher/inTIi74Lb5G8/rss", page: { head: '<div class="pshva_topic-page">', start: ['<div class="pshva_topic-page">', "</h1>"], end: ["</main>"] } },
   etela_savo: { name: "Etelä-Savon hyvinvointialue (Eloisa)", short: "HVA Etelä-Savo", url: "https://etelasavonha.fi/category/uutiset/feed/", page: WP_ARTICLE },
   pohjois_karjala: { name: "Pohjois-Karjalan hyvinvointialue (Siun sote)", short: "HVA Pohjois-Karjala", url: "https://www.siunsote.fi/kategoria/tiedote/feed/", page: WP_BLOCKS },
   keski_suomi: { name: "Keski-Suomen hyvinvointialue", short: "HVA Keski-Suomi", url: STT(69821063) },
-  etela_pohjanmaa: { name: "Etelä-Pohjanmaan hyvinvointialue", short: "HVA Etelä-Pohjanmaa", url: "https://www.hyvaep.fi/feed/?post_type=notices", page: { start: ["<div class=wysiwyg-content>"], end: ['<div class="container article-tags">', '<section class="notice-highlights', "</main>"] } },
+  etela_pohjanmaa: { name: "Etelä-Pohjanmaan hyvinvointialue", short: "HVA Etelä-Pohjanmaa", url: "https://www.hyvaep.fi/feed/?post_type=notices", page: { start: ['<div class="wysiwyg-content">'], end: ['<div class="container article-tags">', '<section class="notice-highlights', "</main>"] } },
   pohjanmaa: { name: "Pohjanmaan hyvinvointialue", short: "HVA Pohjanmaa", url: STT(69820565) },
   // Keski-Pohjanmaa (Soite) jätetty pois 12.11.2026, kunnes käyttäjä päättää: soite.fi:n robots.txt kieltää nimetyt tekoälyrobotit (ClaudeBot, GPTBot).
   // keski_pohjanmaa: { name: "Keski-Pohjanmaan hyvinvointialue (Soite)", short: "HVA Keski-Pohjanmaa", url: "https://soite.fi/category/tiedote/feed/", page: { start: ['<div class="main-content-area readspeaker-read'], end: ['<section class="rekai', "Sisältö liittyy seuraaviin", "</article>"] } },
@@ -161,11 +162,21 @@ function isoDate(item) {
   return null;
 }
 
+/** Sivusto, joka estää automaattiset haut: estoa ei kierretä, vaan ohjataan selaimeen. */
+const blocked = (link) => new TiedoteError(`sivusto estää automaattiset haut (403). Lue selaimella: ${link}`, 403);
+
 /** Syötteen tiedotteet: [{ source, title, link, date (ISO), summary }]. Välimuisti 1 h. */
 export async function feedItems(key) {
   const f = FEEDS[key];
-  const xml = await get(f.url, 3600);
-  if (!xml) return [];
+  let xml;
+  try {
+    xml = await get(f.url, 3600);
+  } catch (e) {
+    if (e?.status === 403) throw blocked(f.web ?? new URL(f.url).origin);
+    throw e;
+  }
+  // Poistunut tai muuttunut syöte ei saa näyttää siltä, ettei tiedotteita ole.
+  if (!xml || !/<(rss|rdf:RDF|feed)\b/i.test(xml.slice(0, 2000))) throw new TiedoteError("syötettä ei löytynyt osoitteestaan", 404);
   const out = [];
   const seen = new Set();
   for (const m of xml.matchAll(/<item\b[\s\S]*?<\/item>/g)) {
@@ -173,7 +184,7 @@ export async function feedItems(key) {
     const title = tag(it, "title");
     // Seurantaparametrit (mtm_) ja Liferayn paluuosoite (redirect) pois linkistä.
     const link = tag(it, "link")?.replace(/[?&](mtm_|redirect=)[^#]*$/, "") ?? null;
-    if (!title || !link) continue;
+    if (!title || !link || f.skip?.test(link)) continue;
     // STT Infon syötteessä sama tiedote voi toistua; yhdistetään otsikon ja linkin mukaan.
     const k = `${title}|${link.replace(/\?.*$/, "")}`;
     if (seen.has(k)) continue;
@@ -301,7 +312,13 @@ export async function itemText(url) {
   const key = `${u.href}${u.href.includes("?") ? "&" : "?"}_tiedote=4`;
   const hit = await cacheGetJson(key);
   if (hit) return hit;
-  const html = await get(u.href, 0);
+  let html;
+  try {
+    html = await get(u.href, 0);
+  } catch (e) {
+    if (e?.status === 403) throw blocked(u.href);
+    throw e;
+  }
   if (!html) return null;
   let out = null;
   if (hva) {
