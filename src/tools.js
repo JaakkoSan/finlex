@@ -2339,7 +2339,9 @@ async function viranomaistiedotteet(args, rak) {
     if (i.summary) out.push(`  ${i.summary.length > 400 ? `${i.summary.slice(0, 400)}…` : i.summary}`);
     out.push(`  ${i.link}`);
   }
-  if (!all.length) out.push("Ei osumia. Syötteissä on vain uusimmat tiedotteet; vanhempia etsi viraston verkkosivuilta.");
+  // Kun yksikään syöte ei vastannut, tyhjä lista ei tarkoita, ettei tiedotteita ole.
+  const tyhja = failed.length === keys.length ? "Tiedotteita ei voitu hakea; tyhjä tulos ei tarkoita, ettei niitä ole." : "Ei osumia. Syötteissä on vain uusimmat tiedotteet; vanhempia etsi viraston verkkosivuilta.";
+  if (!all.length) out.push(tyhja);
   out.push(
     "",
     "Tiedotteen tekstin saa viranomaistiedote-työkalulla (osoite); Fimean ja Tukesin tiedotteet luetaan viraston sivulta. Kaikki syventävät vero-ohjeet löytyvät hae_vero_ohjeita-työkalulla ja muiden viranomaisten ohjeet hae_viranomaisohjeita-työkalulla.",
@@ -2349,7 +2351,7 @@ async function viranomaistiedotteet(args, rak) {
     yhteensa: all.length,
     lisaa: false,
     tulokset: all.slice(0, max).map((i) => rivi({ otsikko: i.title, paiva: i.date ? String(i.date).slice(0, 10) : null, tyyppi: FEEDS[i.source].short, kuvaus: i.summary ? (i.summary.length > 400 ? `${i.summary.slice(0, 400)}…` : i.summary) : null, linkki: i.link })),
-    huomautukset: [...failed.map((f) => `HUOM: ${FEEDS[f.k].short}-syötettä ei saatu (${f.err}).`), ...(all.length ? [] : ["Ei osumia. Syötteissä on vain uusimmat tiedotteet; vanhempia etsi viraston verkkosivuilta."])],
+    huomautukset: [...failed.map((f) => `HUOM: ${FEEDS[f.k].short}-syötettä ei saatu (${f.err}).`), ...(all.length ? [] : [tyhja])],
   });
   const hvaKeys = keys.filter((k) => FEEDS[k].hva);
   if (keys.length > hvaKeys.length) out.push("Lähteet: Fimea, Tukes, Verohallinto, tietosuojavaltuutettu, Kyberturvallisuuskeskus ja KKV (RSS-syötteet), Lupa- ja valvontavirasto (STT Info).");
@@ -4508,7 +4510,7 @@ export async function callTool(name, args = {}) {
         : e instanceof EduskuntaError
           ? `Eduskunnan rajapinnan haku epäonnistui: ${e.message}. Yritä hetken päästä uudelleen.`
           : e instanceof KilaError
-          ? `Kirjanpitolautakunnan sivuston haku epäonnistui: ${e.message}. Yritä hetken päästä uudelleen.`
+          ? `Kirjanpitolautakunnan sivuston haku epäonnistui: ${e.message}${e.status === 403 ? "" : ". Yritä hetken päästä uudelleen."}`
           : e instanceof KrilError
           ? `Kuluttajariitalautakunnan sivuston haku epäonnistui: ${e.message}. Yritä hetken päästä uudelleen.`
           : e instanceof MenError

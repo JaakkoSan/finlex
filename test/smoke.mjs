@@ -141,8 +141,8 @@ const cases = [
   ["viranomaistiedote", { osoite: "https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/49336/vuokratulojen-verotus8/", luku: "3.9" }, (t) => t.includes("3.9.1 Yleistä") && t.includes("3.9.6 Lisäpoisto") && !t.includes("3.10 Maatilan")],
   ["viranomaistiedote", { osoite: "https://www.vero.fi/syventavat-vero-ohjeet/ohje-hakusivu/49336/vuokratulojen-verotus8/", hakusana: "remont" }, (t) => t.includes("3.7.3 Korjausmenot") && t.includes("osumaa")],
   ["viranomaistiedotteet", { viranomainen: "tietosuoja,kyber,kkv" }, (t) => t.includes("Tietosuoja ") && t.includes("Kyber ") && t.includes("KKV ") && !t.includes("HUOM")],
-  ["hae_viranomaisohjeita", { hakusana: "eväste", viranomainen: "traficom" }, (t) => t.includes("kyberturvallisuuskeskus.fi/fi/viestintaverkkojen-ja-palveluiden-saantely/evasteet")],
-  ["hae_viranomaisohjeita", { hakusana: "oikeutettu etu", viranomainen: "tietosuoja" }, (t) => t.includes("https://tietosuoja.fi/rekisterinpitajan-oikeutettu-etu")],
+  ["hae_viranomaisohjeita", { hakusana: "eväste", viranomainen: "traficom" }, (t) => t.includes("kyberturvallisuuskeskus.fi/fi/viestintaverkkojen-ja-palveluiden-saantely/evasteiden-kaytto-verkkosivustoilla-ja-sovelluksissa")],
+  ["hae_viranomaisohjeita", { hakusana: "oikeutettu etu", viranomainen: "tietosuoja" }, (t) => t.includes("https://www.tietosuoja.fi/organisaatiot/henkilotietojen-kasittelyperusteet/rekisterinpitajan-oikeutettu-etu/")],
   ["hae_viranomaisohjeita", { hakusana: "vaikuttajamarkkinointi", viranomainen: "kkv" }, (t) => t.includes("kuluttaja-asiamiehen-linjaukset/vaikuttajamarkkinointi-sosiaalisessa-mediassa/") && t.includes("linjaus")],
   ["hae_viranomaisohjeita", { hakusana: "KKV/2071/14.08.01.02/2014", viranomainen: "kkv" }, (t) => t.includes("/paatokset/kuluttaja-asiat/kkv-2071-14-08-01-02-2014/") && t.includes("Päätös")],
   ["hae_viranomaisohjeita", { hakusana: "tilinpäätös", viranomainen: "prh" }, (t) => t.includes("https://www.prh.fi/fi/yrityksetjayhteisot/tilinpaatokset.html")],
@@ -207,13 +207,18 @@ for (const [name, args, pred] of cases) {
   check(t.includes("osumaa") && lines.length > 0 && !dup, "viranomaistiedote vero-ohje hakusana: ei samaa otetta kahdesti luvussa");
 }
 
+// 27.12.2026: sivusto vastaa 403 kaikkeen (myös robots.txt). Estoa ei kierretä, joten silloin tarkistetaan, että
+// liitin sanoo sen ja antaa linkin. Jos sivusto avautuu taas, alla olevat tarkistukset ajetaan kuten ennen.
+const psEstetty = await feedItems("pohjois_savo").then(() => false, (e) => (e.status === 403 ? true : Promise.reject(e)));
 // Hyvinvointialueet: kaikki 21 syötettä, tunnukset ja aliakset sekä tiedotteen teksti jokaiselta omalta sivustolta ja STT Infosta.
 {
   const t0 = Date.now();
   const r = await tool("viranomaistiedotteet", { viranomainen: "hyvinvointialueet", enintaan: 60 });
   const shorts = Object.values(HVA_FEEDS).map((f) => f.short);
-  const missing = shorts.filter((s) => !r.text.includes(`${s} `));
-  check(!r.isError && !missing.length && !r.text.includes("HUOM") && r.text.includes("puuttuvat Keski-Pohjanmaa") && !r.text.includes("Pohjois-Savo (") && r.text.includes("Lähteet, hyvinvointialueet:") && !r.text.includes("· Fimea ·"), `viranomaistiedotteet hyvinvointialueet: kaikki ${shorts.length} syötettä (${Date.now() - t0} ms)`);
+  const missing = shorts.filter((s) => !r.text.includes(`${s} `) && !(psEstetty && s === "HVA Pohjois-Savo"));
+  const huomiot = r.text.split("\n").filter((l) => l.startsWith("HUOM"));
+  const odotetut = huomiot.length === (psEstetty ? 1 : 0) && huomiot.every((l) => l.includes("HVA Pohjois-Savo") && l.includes("estää automaattiset haut"));
+  check(!r.isError && !missing.length && odotetut && r.text.includes("puuttuvat Keski-Pohjanmaa") && !r.text.includes("Pohjois-Savo (") && r.text.includes("Lähteet, hyvinvointialueet:") && !r.text.includes("· Fimea ·"), `viranomaistiedotteet hyvinvointialueet: kaikki ${shorts.length} syötettä (${Date.now() - t0} ms)`);
   if (show || missing.length) console.log("Puuttuvat:", missing, r.text.slice(0, 2500), "\n------");
 }
 {
@@ -239,29 +244,35 @@ for (const [name, args, pred] of cases) {
 }
 // Pohjois-Savo (lisätty 13.11.2026): Liferayn syöte, linkeistä redirect-parametri pois, tekstin rajaus
 // sivun pshva_topic-page-osiosta ja yhteystietojen poisto.
-{
-  const items = await feedItems("pohjois_savo");
-  check(items.length >= 20 && items.every((i) => i.title && i.date && /^https:\/\/pshyvinvointialue\.fi\/fi\/w\/[^?]+$/.test(i.link)), `Pohjois-Savo: syöte vastaa (${items.length} tiedotetta, otsikot, päivät, linkit ilman redirect-parametria)`);
-  if (show) console.log(items.slice(0, 5).map((i) => `${i.date.slice(0, 10)} ${i.title}`).join("\n"));
-  const a = await tool("viranomaistiedotteet", { viranomainen: "pshva", enintaan: 3 });
-  check(!a.isError && a.text.includes("HVA Pohjois-Savo ") && !a.text.includes("puuttuvat"), "viranomaistiedotteet: Pohjois-Savo aliaksella pshva");
-  const LASKUT = "https://pshyvinvointialue.fi/fi/w/kysin-ja-muun-erikoissairaanhoidon-laskut-saapuvat-loppuvuodesta-tavallista-myohemmin";
-  const r = await tool("viranomaistiedote", { osoite: LASKUT });
-  const body = r.text.split("\nLähde:")[0];
-  check(
-    !r.isError && r.text.includes("KYSin ja muun erikoissairaanhoidon laskut saapuvat loppuvuodesta tavallista myöhemmin") && r.text.includes("10.11.2026") &&
-      r.text.includes("Pohjois-Savon hyvinvointialue") && body.includes("Pohjois-Savon hyvinvointialueen erikoissairaanhoidon asiakaslaskut saapuvat") &&
-      body.includes("Viive ei vaadi asiakkaalta toimenpiteitä") && /korjaa laskutuksen tarvittaessa\.\s*$/.test(body) &&
-      !/Navigaatio|Hyppää sisältöön|pshvaListTitle|Uutinen\n|Pikalinkit/.test(body),
-    `viranomaistiedote Pohjois-Savo: teksti rajautuu tiedotteeseen (${body.length} merkkiä)`,
-  );
-  if (show) console.log(r.text.slice(0, 1200), "\n------");
-  const k = await tool("viranomaistiedote", { osoite: "https://pshyvinvointialue.fi/fi/w/polulla-kotiin-hanke-on-kohdannut-jo-100-asunnotonta-kuopiossa" });
-  check(!k.isError && k.text.includes("Asunnottomien yö") && !/Lisätiedot:|@pshyvinvointialue|\b0\d{2}\s?\d{3}\s?\d{3,4}\b/.test(k.text), "viranomaistiedote Pohjois-Savo: Lisätiedot-osion yhteystiedot pois");
-  const t = await tool("viranomaistiedote", { osoite: "https://pshyvinvointialue.fi/fi/w/tue-lasta-tai-nuorta-hae-tukihenkiloksi-" });
-  check(!t.isError && t.text.includes("Viimeinen ilmoittautumispäivä on 23.11.2026.") && !/puhelin 044|@pshyvinvointialue|Lisätietoja ja ilmoittautuminen/.test(t.text), "viranomaistiedote Pohjois-Savo: yhteystiedot pois, niiden jälkeinen rivi jää");
+if (psEstetty) {
+  const a = await tool("viranomaistiedotteet", { viranomainen: "pshva" });
+  check(a.text.includes("estää automaattiset haut") && a.text.includes("https://pshyvinvointialue.fi/fi/ajankohtaiset") && a.text.includes("ei voitu hakea") && !a.text.includes("Ei osumia"), "viranomaistiedotteet Pohjois-Savo estetty: syy ja linkki, ei väitettä tyhjästä");
+  const url = "https://pshyvinvointialue.fi/fi/w/polulla-kotiin-hanke-on-kohdannut-jo-100-asunnotonta-kuopiossa";
+  const r = await tool("viranomaistiedote", { osoite: url });
+  check(r.isError && r.text.includes("estää automaattiset haut") && r.text.includes(url), "viranomaistiedote Pohjois-Savo estetty: syy ja linkki");
+} else {
+    const items = await feedItems("pohjois_savo");
+    check(items.length >= 20 && items.every((i) => i.title && i.date && /^https:\/\/pshyvinvointialue\.fi\/fi\/w\/[^?]+$/.test(i.link)), `Pohjois-Savo: syöte vastaa (${items.length} tiedotetta, otsikot, päivät, linkit ilman redirect-parametria)`);
+    if (show) console.log(items.slice(0, 5).map((i) => `${i.date.slice(0, 10)} ${i.title}`).join("\n"));
+    const a = await tool("viranomaistiedotteet", { viranomainen: "pshva", enintaan: 3 });
+    check(!a.isError && a.text.includes("HVA Pohjois-Savo ") && !a.text.includes("puuttuvat"), "viranomaistiedotteet: Pohjois-Savo aliaksella pshva");
+    const LASKUT = "https://pshyvinvointialue.fi/fi/w/kysin-ja-muun-erikoissairaanhoidon-laskut-saapuvat-loppuvuodesta-tavallista-myohemmin";
+    const r = await tool("viranomaistiedote", { osoite: LASKUT });
+    const body = r.text.split("\nLähde:")[0];
+    check(
+      !r.isError && r.text.includes("KYSin ja muun erikoissairaanhoidon laskut saapuvat loppuvuodesta tavallista myöhemmin") && r.text.includes("10.11.2026") &&
+        r.text.includes("Pohjois-Savon hyvinvointialue") && body.includes("Pohjois-Savon hyvinvointialueen erikoissairaanhoidon asiakaslaskut saapuvat") &&
+        body.includes("Viive ei vaadi asiakkaalta toimenpiteitä") && /korjaa laskutuksen tarvittaessa\.\s*$/.test(body) &&
+        !/Navigaatio|Hyppää sisältöön|pshvaListTitle|Uutinen\n|Pikalinkit/.test(body),
+      `viranomaistiedote Pohjois-Savo: teksti rajautuu tiedotteeseen (${body.length} merkkiä)`,
+    );
+    if (show) console.log(r.text.slice(0, 1200), "\n------");
+    const k = await tool("viranomaistiedote", { osoite: "https://pshyvinvointialue.fi/fi/w/polulla-kotiin-hanke-on-kohdannut-jo-100-asunnotonta-kuopiossa" });
+    check(!k.isError && k.text.includes("Asunnottomien yö") && !/Lisätiedot:|@pshyvinvointialue|\b0\d{2}\s?\d{3}\s?\d{3,4}\b/.test(k.text), "viranomaistiedote Pohjois-Savo: Lisätiedot-osion yhteystiedot pois");
+    const t = await tool("viranomaistiedote", { osoite: "https://pshyvinvointialue.fi/fi/w/tue-lasta-tai-nuorta-hae-tukihenkiloksi-" });
+    check(!t.isError && t.text.includes("Viimeinen ilmoittautumispäivä on 23.11.2026.") && !/puhelin 044|@pshyvinvointialue|Lisätietoja ja ilmoittautuminen/.test(t.text), "viranomaistiedote Pohjois-Savo: yhteystiedot pois, niiden jälkeinen rivi jää");
 }
-for (const key of [...Object.keys(HVA_FEEDS).filter((k) => HVA_FEEDS[k].page), "hus", "pirkanmaa"]) {
+for (const key of [...Object.keys(HVA_FEEDS).filter((k) => HVA_FEEDS[k].page && !(psEstetty && k === "pohjois_savo")), "hus", "pirkanmaa"]) {
   const items = await feedItems(key);
   const it = items.find((i) => i.date) ?? items[0];
   const t0 = Date.now();
@@ -298,7 +309,22 @@ const kilaCases = [
   ["kila_lausunto", { osoite: POISTOT, luku: "2.4" }, (t) => t.includes("2.4 Jäännösarvo") && t.includes("Jäännösarvon määrittelyssä") && !t.includes("2.5 Avustuksella") && t.includes("ei lakia")],
   ["kila_lausunto", { osoite: POISTOT, liite: "1" }, (t) => t.includes("Liite: ") && t.includes("liite 1.pdf") && t.includes("Lähde: https://kirjanpitolautakunta.fi/documents/")],
 ];
-for (const [name, args, pred] of kilaCases) {
+// kirjanpitolautakunta.fi voi estää automaattiset haut (403, Cloudflaren haaste). Estoa ei kierretä:
+// silloin tarkistetaan, että liitin kertoo syyn ja suoran linkin eikä näytä tyhjää tulosta.
+const kilaProbe = await tool("hae_kila_lausuntoja", { hakusana: "leasing" });
+const kilaEstetty = kilaProbe.isError && kilaProbe.text.includes("estää automaattiset haut");
+if (kilaEstetty) {
+  console.log("HUOM kirjanpitolautakunta.fi estää automaattiset haut: sisältötestejä ei voi ajaa");
+  for (const [name, args, link] of [
+    ["hae_kila_lausuntoja", { numero: "2010/1861" }, "Lue selaimella: https://kirjanpitolautakunta.fi/lausunnot-ja-poikkeusluvat?"],
+    ["kila_lausunto", { osoite: POISTOT }, `Lue selaimella: ${POISTOT}`],
+  ]) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const r = await tool(name, args);
+    check(r.isError && r.text.includes("estää automaattiset haut (403)") && r.text.includes(link) && !r.text.includes("Yritä hetken") && !r.text.includes("ei löytynyt"), `${name} kertoo eston ja suoran linkin`);
+  }
+}
+for (const [name, args, pred] of kilaEstetty ? [] : kilaCases) {
   await new Promise((r) => setTimeout(r, 5000));
   const t0 = Date.now();
   const r = await tool(name, args);
@@ -399,7 +425,7 @@ check(menCacheTtl([], 30 * 86400) === 3600 && menCacheTtl(null, 86400) === 3600 
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
   // src/index.js lukee version package.jsonista (runkosiirto 1.18.0), joten kolmas paikka on palvelimen tiedot.
-  check(pkg === "1.18.0" && lock.version === pkg && lock.packages?.[""]?.version === pkg && init.result?.serverInfo?.version === pkg, `versio ${pkg} package.jsonissa, lukossa ja palvelimen tiedoissa`);
+  check(pkg === "1.18.1" && lock.version === pkg && lock.packages?.[""]?.version === pkg && init.result?.serverInfo?.version === pkg, `versio ${pkg} package.jsonissa, lukossa ja palvelimen tiedoissa`);
 }
 
 // Rakenteinen tulos (v1.17.0): outputSchema kaikilla työkaluilla ja oikean Finlexin vastaukset skeeman mukaisia.

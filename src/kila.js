@@ -101,6 +101,8 @@ async function kilaFetch(sess, url, { ttl = 0, binary = false, cacheOnly = false
     throw new KilaError(`yhteys epäonnistui: ${e?.message ?? e}`, 0);
   }
   if (res.status === 404) return null;
+  // 403: sivuston esto (Cloudflaren haaste, koskee myös robots.txt:ää). Estoa ei kierretä.
+  if (res.status === 403) throw new KilaError(`sivusto estää automaattiset haut (403). Lue selaimella: ${url}`, 403);
   if (!res.ok) throw new KilaError(`palvelin vastasi ${res.status}`, res.status);
   const body = binary ? new Uint8Array(await res.arrayBuffer()) : await res.text();
   if (cache && ttl > 0) {
