@@ -134,3 +134,26 @@ test("strict guide rejects truncated version block hiding duplicate outside 6000
  const legacy=await veroGuide("https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/");
  assert.equal(legacy.meta.find(([k])=>k==="Diaarinumero")[1],"VH/101/00.01.00/2026");
 });
+test("old guide version root closes within budget while article lies outside, metadata stays exact",async()=>{
+ const older=doc(100,"1.1.2025","VH/100/00.01.00/2025",null)
+  .replace('<div class="page-version"><dl>','<div class="page-version"><div class="page-version__version-notice">TEST</div><div class="page-version__info"><div class="page-version__info--row"><dl>')
+  .replace('</dl></div>','</dl></div></div></div>'+" ".repeat(12000));
+ fake(older);const g=await veroGuide("https://www.vero.fi/syventavat-vero-ohjeet/TEST/100/",{evidence:true,rootFilter:114,contentId:100});
+ assert.equal(g.evidence.diaari,"VH/100/00.01.00/2025");assert.equal(g.evidence.issued,"1.1.2025");assert.equal(g.evidence.coverage,"unverified");
+});
+test("strict root cannot close inside comment or quoted attribute crossing budget",async()=>{
+ const source=doc(100,"1.1.2025","VH/100/00.01.00/2025",null);
+ for(const hidden of [
+  "<!-- </div>"+" ".repeat(6000)+"-->",
+  '<span data-test="</div>'+" ".repeat(6000)+'">TEST</span>'
+ ]) {
+  const x=source.replace("</dl>",hidden+"<dt>Diaarinumero</dt><dd>VH/999/00.01.00/2026</dd></dl>");
+  fake(x);await assert.rejects(()=>veroGuide("https://www.vero.fi/syventavat-vero-ohjeet/TEST/100/",{evidence:true,rootFilter:114,contentId:100}),/katkaistu/);
+ }
+});
+test("closed small comments and quoted angle brackets do not create fake div boundaries",async()=>{
+ const x=doc(100,"1.1.2025","VH/100/00.01.00/2025",null)
+  .replace("</dl>",'<!-- </div> --><span data-test="</div>">TEST</span></dl>');
+ fake(x);const g=await veroGuide("https://www.vero.fi/syventavat-vero-ohjeet/TEST/100/",{evidence:true,rootFilter:114,contentId:100});
+ assert.equal(g.evidence.diaari,"VH/100/00.01.00/2025");assert.equal(g.evidence.coverage,"unverified");
+});
