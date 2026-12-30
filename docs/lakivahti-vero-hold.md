@@ -46,11 +46,21 @@ jää aina ei-todennetuksi. Todettu ohjetyyppi on `Instruction`.
 Ristiriita (toistuva pageID-attribuutti, versiotieto, muu eksplisiittinen html-kieli)
 estää strict-todisteen. Myös versiometadatan katkaistu 6000 merkin
 alue ilman nähtyä rakenteellista loppurajaa estää strict-todisteen;
-vanha tavallisen haun lukutapa ei muutu. 30.12.2026 yhden sallitun
-julkisen Henkilökuntaedut-sivun GET antoi HTTP 200 ilman uudelleenohjausta;
-versiolohkon rakenteellinen loppuraja löytyi 1556 merkin kohdalta eli
-6000 merkin budjetin sisältä. Ei tallennettu HTML:ää. Voimassaolo säilyy raakana (esim. Toistaiseksi), ei
+vanha tavallisen haun lukutapa ei muutu. Vanha sivupohja voi sisältää
+versioilmoituksen, linkit ja sisäkkäiset div-lohkot ilman summary-elementtiä.
+Strict rajaus laskee varsinaisen page-version-juuren tasapainotetun
+rakenteellisen sulkeutumisen samassa 6000 merkin budjetissa; ei venytetä
+lukua myöhempään artikkeliin. Kommentit ja lainatut attribuutit eivät
+vaikuta syvyyteen, raw-text-elementit estävät todisteen. Peräkkäinen
+merkkijonotarkistus ei hyppää katkenneen kommentin tai lainatun attribuutin
+sisäiseen sulkevaan tagiin; budjetin katkaisema rakenne estää todistamisen. Voimassaolo säilyy raakana (esim. Toistaiseksi), ei
 automaattista voimassaolopäätelmää.
+
+Aiemman Henkilökuntaedut-sivun julkinen metadata-GET oli HTTP 200 ilman
+uudelleenohjausta; vanhan pohjan version rootin sulkeutuminen on alle
+6000 merkin budjetin vaikka artikkeli alkaa yli 21000 merkkiä myöhemmin.
+Ei tallennettu HTML:ää. Uudemman sivun aikaisempi 1556 merkin summary
+raja oli vain rakenteellinen havainto, ei koko rootin sulkeutumistodiste.
 
 Verkoton koe: `node --test test/vero-evidence.mjs`, nykyiset
 `veroSearch` ja `veroGuide` oikeasta tiedotteet-moduulista. Fetch/cache
