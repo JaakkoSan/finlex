@@ -461,13 +461,41 @@ function pageVersionMeta(html, { strict = false } = {}) {
   const meta = [];
   const pvStart = html.indexOf('<div class="page-version">');
   let pvHtml = pvStart >= 0 ? html.slice(pvStart, pvStart + 6000) : "";
-  const pvEnd = strict
-    ? pvHtml.search(/<article\b[^>]*>|<[a-z][\w:-]*\b[^>]*\bclass\s*=\s*["'][^"']*\bpage-version__info--summary\b[^"']*["'][^>]*>/i)
-    : pvHtml.search(/page-version__info--summary|<article/);
-  // A truncated block can conceal duplicate version fields. Strict evidence
-  // is unavailable unless the known structural boundary was actually seen.
-  if (strict && (pvStart < 0 || pvEnd <= 0))
-    throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu");
+  let pvEnd;
+  if (strict) {
+    // Older pages have a version notice and links but no summary marker.
+    // Balance the actual version root's nested div tags within the same
+    // budget; do not extend to an unrelated article or truncate the block.
+    // Tokenise all tags (including quoted attributes) before counting divs,
+    // ignore comments, and refuse raw-text elements rather than treat their
+    // contents as markup.
+    let depth = 0;
+    pvEnd = -1;
+    const tag = /<\/?[a-z][\w:-]*\b(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+    for (let pos = 0; pos < pvHtml.length;) {
+      const i = pvHtml.indexOf("<", pos);
+      if (i < 0) break;
+      if (pvHtml.startsWith("<!--", i)) {
+        const commentEnd = pvHtml.indexOf("-->", i + 4);
+        if (commentEnd < 0)
+          throw veroEvidenceError("ohjesivun versiolohkon kommentti katkaistu");
+        pos = commentEnd + 3;
+        continue;
+      }
+      // Never resume the scan at an inner '<' when a tag or its quoted
+      // attribute is truncated at the budget. It is not a trusted close.
+      tag.lastIndex = i;
+      const m = tag.exec(pvHtml);
+      if (!m) throw veroEvidenceError("ohjesivun versiolohkon tagi katkaistu tai tuntematon");
+      pos = tag.lastIndex;
+      if (/^<(?:script|style|textarea|title)\b/i.test(m[0]))
+        throw veroEvidenceError("ohjesivun versiolohkon rakenne ei ole todennettavissa");
+      if (/^<div\b/i.test(m[0])) depth++;
+      else if (/^<\/div\b/i.test(m[0]) && --depth === 0) { pvEnd = i; break; }
+    }
+    if (pvStart < 0 || pvEnd <= 0)
+      throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu");
+  } else pvEnd = pvHtml.search(/page-version__info--summary|<article/);
   if (pvEnd > 0) pvHtml = pvHtml.slice(0, pvEnd);
   for (const m of pvHtml.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/gi)) {
     const k = htmlText(m[1]);
