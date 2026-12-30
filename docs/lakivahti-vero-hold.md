@@ -1,0 +1,57 @@
+# HOLD — Vero-ohjeen lähdetodiste Lakivahdille
+
+Ei uusi hakumoottori eikä julkinen MCP-työkalu. Olemassa olevat
+`veroSearch` ja `veroGuide` saavat erillisen sisäisen `evidence:true`-tilan;
+oletuksena tuloksen muoto ennallaan. Puuttuva tai virheellinen hakuvastaus
+(tunnisteet, TotalCount, HasMore, Hits) on lähdevirhe, ei nollaosuma.
+Kelvollinen nollavastaus on edelleen mahdollinen. Myös tavallisessa haussa
+sivun sisältö, kokonaismäärä ja HasMore on sovitettava pyydettyyn sivuun
+ja sivukokoon. Kokonaismäärä > 0 ja tyhjä ensimmäinen sivu estävät myös
+olemassa olevan diaarihaun väärän complete-tuloksen. Sivun loppurajan
+ulkopuolinen tyhjä sivu on eri asia. Tyyppien 8–10 oletushaku ennallaan.
+
+[Verohallinnon Search API -ohje](https://www.vero.fi/globalassets/tietoa-verohallinnosta/sahkoinen-asiointi/verofi-search-api-documentation.pdf)
+(17.12.2026): sivukoko enintään 50, typeId 7, showAllVersions ohjeille,
+rootFilter rajaus ja sivun pageID. [Todettu julkinen pieni näyte](https://github.com/JaakkoSan/liitinvalvoja/pull/51#issuecomment-8234129477):
+root 114 Vero ja 62616 Tulorekisteri, sivut 1–2. Henkilökuntaedut:
+ContentId 388307 korvaa diaarin VH/7540/00.01.00/2024 (edeltäjän
+ContentId 338483). Ei kopioitu ohjetekstiä; testit keksityillä riveillä.
+
+`veroSearch({evidence:true,rootFilter:114,query:"",types:[7],lang:"fi",
+sort:1,all:true,page:1,pageSize:50})` säilyttää ContentId:n, nimenomaisen
+IsLatestVersion:n, raakapäivän, raakaosoitteen ja tyypin; sivun kysely,
+määrät ja vastaanottoaika sekä dekoodatun vastaustekstin SHA256.
+Rajauksen vastainen URL tai mahdottomat sivumäärät estetään; aiempaa
+välimuistia ei käytetä eikä uudelleenohjausta hyväksytä todistehaussa.
+
+`veroGuide(url,{evidence:true,rootFilter:114,contentId:...})` käyttää
+saman moduulin nykyistä artikkeli- ja versiotietojen jäsennystä; vaatii
+sivun pageID:n täsmäämään tarkkaan hakuosumaan, diaarin, antopäivän ja
+voimassaolon, ja säilyttää mahdolliset korvatut diaarit sekä raakatekstin
+metassa. Edeltäjän erillinen tarkka hakuhavainto ja ohjesivu täytyy
+sitoa diaariin ennen väitettä korvausketjusta; URL:n loppunumerosta
+ei päätellä versiota. Korvausviite ei osoita koko historian kattavuutta.
+
+**Kaikki todisteet `coverage: "unverified"`.** API:n tavallinen
+sivunumerohaku ei lupaa yhtenäistä snapshotia eikä vakaata watermarkia.
+Edes täsmäävät sivumäärät eivät todista koko historian kattavuutta tai
+muutoksetonta ajanjaksoa; eri päivien/ID:iden järjestys, toistot,
+lähteen ajantasaisuus, täydellinen/katkennut sivutus ja samanaikaiset
+julkaisut vaativat erillisen toteutuksen. RSS-tiedote vain heräte;
+ei hyväksyttyä vaikutuslausumaa tai ohjelman muutosta. Ei ajastusta,
+avaimia, palvelukytkentää, tuotantoa tai deployta.
+
+Myös peräkkäisten sivulukujen sama TotalCount mutta muuttuva ContentId
+jää aina ei-todennetuksi. Todettu ohjetyyppi on `Instruction`.
+Ristiriita (toistuva pageID-attribuutti, versiotieto, muu eksplisiittinen html-kieli)
+estää strict-todisteen. Myös versiometadatan katkaistu 6000 merkin
+alue ilman nähtyä rakenteellista loppurajaa estää strict-todisteen;
+vanha tavallisen haun lukutapa ei muutu. 30.12.2026 yhden sallitun
+julkisen Henkilökuntaedut-sivun GET antoi HTTP 200 ilman uudelleenohjausta;
+versiolohkon rakenteellinen loppuraja löytyi 1556 merkin kohdalta eli
+6000 merkin budjetin sisältä. Ei tallennettu HTML:ää. Voimassaolo säilyy raakana (esim. Toistaiseksi), ei
+automaattista voimassaolopäätelmää.
+
+Verkoton koe: `node --test test/vero-evidence.mjs`, nykyiset
+`veroSearch` ja `veroGuide` oikeasta tiedotteet-moduulista. Fetch/cache
+korvataan paikallisella synteettisellä lähteellä.
