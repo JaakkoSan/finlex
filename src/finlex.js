@@ -28,8 +28,8 @@ function cacheApi() {
  * Hakee URL:n tekstinä. Välimuisti Cloudflaren Cache API:lla (ttl sekunteina).
  * 404 palauttaa null.
  */
-export async function fetchText(url, { ttl = 3600, accept = "application/xml" } = {}) {
-  const cache = cacheApi();
+export async function fetchText(url, { ttl = 3600, accept = "application/xml", fresh = false } = {}) {
+  const cache = fresh ? null : cacheApi();
   const cacheKey = new Request(url + (url.includes("?") ? "&" : "?") + "_accept=" + encodeURIComponent(accept));
   if (cache) {
     const hit = await cache.match(cacheKey);
@@ -40,15 +40,17 @@ export async function fetchText(url, { ttl = 3600, accept = "application/xml" } 
   }
 
   let lastErr;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  const attempts = fresh ? 1 : MAX_ATTEMPTS;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     let res;
     try {
       res = await fetch(url, {
         headers: { "User-Agent": USER_AGENT, Accept: accept, "Accept-Encoding": "gzip" },
+        ...(fresh ? { redirect: "error", cache: "no-store" } : {}),
       });
     } catch (e) {
       lastErr = e;
-      await sleep(500 * 2 ** attempt);
+      if (!fresh || attempt + 1 < attempts) await sleep(500 * 2 ** attempt);
       continue;
     }
     if (res.status === 404) {
@@ -58,6 +60,10 @@ export async function fetchText(url, { ttl = 3600, accept = "application/xml" } 
       return null;
     }
     if (res.ok) {
+      if (fresh && (res.status !== 200 || res.headers.has("Content-Range")))
+        throw new FinlexError("Todistehaun vastaus ei ole kokonainen HTTP 200", res.status);
+      if (fresh && (res.redirected || (res.url && new URL(res.url).href !== new URL(url).href)))
+        throw new FinlexError("Todistehaun osoite vaihtui", 0);
       const body = await res.text();
       if (cache && ttl > 0) {
         await cache.put(
@@ -68,7 +74,7 @@ export async function fetchText(url, { ttl = 3600, accept = "application/xml" } 
       return body;
     }
     lastErr = new FinlexError(`Finlex vastasi ${res.status}`, res.status);
-    if (!RETRY_STATUS.has(res.status)) break;
+    if (!RETRY_STATUS.has(res.status) || fresh) break;
     await sleep(500 * 2 ** attempt);
   }
   throw lastErr instanceof FinlexError ? lastErr : new FinlexError(`Finlexiin ei saatu yhteyttä: ${lastErr?.message ?? lastErr}`, 0);
@@ -290,4 +296,86 @@ export function webUrl(year, number, lang = "fin", original = false) {
     return `https://www.finlex.fi/${l}/${base}/${coll}/${year}/${number}`;
   }
   return `https://www.finlex.fi/${l}/${base}/${year}/${number}`;
+}
+
+// --- Lakivahdin rajattu, tuore listausnäyte (HOLD) ---
+const listEvidenceError = msg => new FinlexError("Finlexin listatodiste puutteellinen: " + msg, 0);
+const own = (o,k) => Object.hasOwn(o,k);
+function statuteURI(raw, year) {
+  if (typeof raw !== "string" || raw.length > 300) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" || !["opendata.finlex.fi","avoindata.finlex.fi"].includes(u.hostname) ||
+        u.username || u.password || u.port || u.search || u.hash || raw !== u.origin + u.pathname) return null;
+    const m = u.pathname.match(/^\/finlex\/avoindata\/v1(\/akn\/fi\/act\/statute\/(\d{4})\/([1-9]\d*)\/fin@)$/);
+    if (!m || m[2] !== String(year) || !Number.isSafeInteger(Number(m[3]))) return null;
+    return { lastSeen:m[1], number:Number(m[3]) };
+  } catch { return null; }
+}
+function offsetDateTime(raw) {
+  if (typeof raw !== "string") return null;
+  const m = raw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/);
+  if (!m || !Number.isFinite(Date.parse(m[1])) || new Date(m[1]).toISOString().slice(0,10) !== m[1] ||
+      +m[2] > 23 || +m[3] > 59 || +m[4] > 59) return null;
+  if (m[6] !== "Z") {
+    const h = +m[6].slice(1,3), min = +m[6].slice(4,6);
+    if (h > 14 || min > 59 || (h === 14 && min !== 0)) return null;
+  }
+  const time = Date.parse(raw);
+  return Number.isFinite(time) ? {time,utc:new Date(time).toISOString()} : null;
+}
+function strictCursor(cursor, year, sortBy, limit) {
+  if (cursor === null) return null;
+  if (!cursor || typeof cursor !== "object" || Array.isArray(cursor) ||
+      !["year","sortBy","limit","lastSeen","modified"].every(k => own(cursor,k)) ||
+      Object.keys(cursor).length !== 5 || cursor.year !== year || cursor.sortBy !== sortBy || cursor.limit !== limit ||
+      typeof cursor.lastSeen !== "string") throw listEvidenceError("väärä sivutuksen lähdesidos");
+  const parsed = statuteURI(API_BASE + cursor.lastSeen, year), modified = offsetDateTime(cursor.modified);
+  if (!parsed || parsed.lastSeen !== cursor.lastSeen || !modified) throw listEvidenceError("virheellinen yhdistelmäkursori");
+  return { ...parsed, modified:cursor.modified, time:modified.time };
+}
+/**
+ * One page only, no automatic crawler. Observed narrow publication scope:
+ * original statute, one year, Finnish original expression, number ascending
+ * or modified descending with observed descending numeric tie-breaker.
+ * Finlex docs require lastSeen + lastSeenModified for modified sorting.
+ * This is a page observation, NEVER an atomic/full change-history snapshot.
+ * Oikaisut and consolidated versions need independent source evidence.
+ */
+export async function observeStatuteListPage({year, sortBy="number", limit=3, cursor=null}={}) {
+  if (!Number.isSafeInteger(year) || year < 1800 || year > 9999 ||
+      !["number","modified"].includes(sortBy) || !Number.isSafeInteger(limit) || limit < 1 || limit > 10)
+    throw listEvidenceError("vain rajattu alkuperäisten säädösten vuosi ja järjestys");
+  const prior = strictCursor(cursor,year,sortBy,limit);
+  const url = listUrl("statute",{startYear:year,endYear:year,langAndVersion:"fin@",limit,sortBy,
+    lastSeen:prior?.lastSeen,lastSeenModified:sortBy==="modified"?prior?.modified:undefined});
+  const body = await fetchText(url,{ttl:0,accept:"application/json",fresh:true});
+  if (body === null) throw listEvidenceError("404 ei ole tyhjä lista");
+  let list;
+  try { list = JSON.parse(body); } catch { throw listEvidenceError("virheellinen JSON"); }
+  if (!Array.isArray(list) || list.length > limit) throw listEvidenceError("virheellinen listamuoto tai sivukoko");
+  let prev = prior;
+  const ids = new Set(), rows = [];
+  for (const r of list) {
+    if (!r || typeof r !== "object" || Array.isArray(r) ||
+        !["akn_uri","modified","status"].every(k=>own(r,k)) ||
+        (r.status !== null && (typeof r.status !== "string" || !r.status.trim() || r.status.length > 80)))
+      throw listEvidenceError("tunniste, modified tai status puuttuu");
+    const id = statuteURI(r.akn_uri,year), time = offsetDateTime(r.modified);
+    if (!id || !time || ids.has(id.lastSeen)) throw listEvidenceError("väärä, puuttuva tai toistuva tietue");
+    if (prev && (id.lastSeen === prev.lastSeen || (sortBy==="number" ? id.number <= prev.number :
+        time.time > prev.time || (time.time === prev.time && id.number >= prev.number))))
+      throw listEvidenceError("sivu ei jatka todennettua järjestystä");
+    ids.add(id.lastSeen);
+    rows.push({akn_uri:r.akn_uri,lastSeen:id.lastSeen,number:id.number,modified:r.modified,modifiedUtc:time.utc,status:r.status});
+    prev={...id,modified:r.modified,time:time.time};
+  }
+  const full = rows.length === limit;
+  const nextCursor = full ? {year,sortBy,limit,lastSeen:prev.lastSeen,modified:prev.modified} : null;
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(body))),
+    b=>b.toString(16).padStart(2,"0")).join("");
+  return {rows,nextCursor,evidence:{scope:"statute-original-fin",year,sortBy,limit,
+    requestedCursor:prior?{year,sortBy,limit,lastSeen:prior.lastSeen,modified:prior.modified}:null,
+    observedAt:new Date().toISOString(),responseTextSha256:digest,returned:rows.length,
+    endOfPageSequenceObserved:!full,coverage:"unverified"}};
 }

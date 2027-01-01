@@ -31,5 +31,4 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: node test/offline.mjs
-      - run: node test/runko.mjs
+      - run: npm run test:offline

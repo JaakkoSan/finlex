@@ -1,6 +1,7 @@
 // Akoma Ntoso -säädösdokumentin tulkinta ja muotoilu tekstiksi.
 
 import { parseXml, find, findAll, child, childrenNamed, elements, textOf } from "./xml.js";
+import { FinlexError, originalUrl } from "./finlex.js";
 
 const STRUCT = new Set(["part", "chapter", "title", "subchapter", "division", "subdivision", "book", "subtitle"]);
 const ITEMS = new Set(["paragraph", "subparagraph", "point", "item", "indent", "list", "alinea", "clause", "subclause"]);
@@ -379,4 +380,189 @@ export function renderGroup(group, pre) {
     }
   }
   return lines.join("\n");
+}
+
+// --- Lakivahdin rajattu alkuperäisen säädösdokumentin lähdetodiste (HOLD) ---
+const AXN = "http://docs.oasis-open.org/legaldocml/ns/akn/3.0";
+const FINLEX_NS = "http://data.finlex.fi/schema/finlex";
+const MAX_EVIDENCE_XML = 2_000_000;
+const evidenceError = msg => new FinlexError("Finlexin säädöstodiste puutteellinen: " + msg, 0);
+const xmlDay = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+
+// parseXml intentionally tolerates malformed legacy input. Before using it
+// as evidence, reject unbalanced/truncated tags and duplicate attributes,
+// keeping this narrow, dependency-free gate separate from its legacy parser.
+function evidenceXmlEnvelope(xml) {
+  const stack = [];
+  let roots = 0, pos = 0;
+  const tag = /<\/?([A-Za-z_][\w.:-]*)(?=[\s/>])(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/y;
+  const attr = /\s+([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+  while (pos < xml.length) {
+    const i = xml.indexOf("<",pos);
+    const stop = i < 0 ? xml.length : i;
+    if (!stack.length && xml.slice(pos,stop).trim()) throw evidenceError("teksti XML-juuren ulkopuolella");
+    if (i < 0) break;
+    if (xml.startsWith("<!--",i) || xml.startsWith("<![CDATA[",i)) {
+      const comment = xml.startsWith("<!--",i), endToken=comment?"-->":"]]>";
+      const end=xml.indexOf(endToken,i+(comment?4:9));
+      if (end < 0 || (!comment && !stack.length)) throw evidenceError("katkaistu XML-kommentti tai CDATA");
+      pos=end+endToken.length; continue;
+    }
+    if (xml.startsWith("<?xml",i) && !roots && !stack.length && !xml.slice(0,i).trim()) {
+      const end=xml.indexOf("?>",i+5);
+      if (end<0) throw evidenceError("katkaistu XML-deklaraatio");
+      pos=end+2;continue;
+    }
+    tag.lastIndex=i;
+    const m=tag.exec(xml);
+    if (!m) throw evidenceError("katkaistu tai tuntematon XML-rakenne");
+    pos=tag.lastIndex;
+    const closing=m[0].startsWith("</"), selfClosing=m[0].endsWith("/>"), name=m[1];
+    if (closing) {
+      if (!new RegExp("^</"+name.replace(/[.]/g,"\\.")+"\\s*>$").test(m[0]) || stack.pop()?.name!==name)
+        throw evidenceError("XML-tagien rakenne ristiriitainen");
+      continue;
+    }
+    const inner=m[0].slice(1+name.length,selfClosing?-2:-1);
+    const keys=new Set();
+    let ns=stack.at(-1)?.ns??null, finlexNS=stack.at(-1)?.finlexNS??null;
+    let at=0;
+    while (at<inner.length && inner.slice(at).trim()) {
+      attr.lastIndex=at;
+      const a=attr.exec(inner);
+      if (!a || keys.has(a[1])) throw evidenceError("virheellinen tai toistuva XML-attribuutti");
+      keys.add(a[1]);at=attr.lastIndex;
+      if(a[1]==="xmlns") {
+        ns=a[2]??a[3];
+        if(ns!==AXN)throw evidenceError("AKN-nimiavaruuden uudelleensidonta");
+      }
+      if(a[1]==="xmlns:finlex") {
+        finlexNS=a[2]??a[3];
+        if(finlexNS!==FINLEX_NS)throw evidenceError("Finlex-nimiavaruuden uudelleensidonta");
+      }
+    }
+    // The existing lightweight parser matches names literally, so an
+    // unprefixed evidence tag must inherit the official AKN namespace,
+    // and every consumed finlex:* name must have its official binding.
+    if(!name.includes(":")&&ns!==AXN||name.startsWith("finlex:")&&finlexNS!==FINLEX_NS)
+      throw evidenceError("XML-nimiavaruus puuttuu tai on väärä");
+    if (!stack.length && ++roots!==1) throw evidenceError("useita XML-juuria");
+    if (!selfClosing) stack.push({name,ns,finlexNS});
+  }
+  if (stack.length || roots!==1) throw evidenceError("XML-juuri tai sulkeutuminen puuttuu");
+}
+async function evidenceTextHash(text) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),
+    b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function readOriginalEvidence(url) {
+  let res;
+  try {
+    res=await fetch(url,{headers:{"User-Agent":"finlex-mcp/1.18 (Lakivahti HOLD)",Accept:"application/xml"},
+      cache:"no-store",redirect:"error"});
+  } catch { throw evidenceError("lähdeyhteys epäonnistui"); }
+  if (res.status!==200 || res.headers.has("Content-Range") || res.redirected ||
+      (res.url && new URL(res.url).href!==new URL(url).href) || !res.body)
+    throw evidenceError("ei kokonainen HTTP 200 samasta lähteestä");
+  if (Number(res.headers.get("Content-Length"))>MAX_EVIDENCE_XML) throw evidenceError("liian suuri XML");
+  const reader=res.body.getReader(), dec=new TextDecoder("utf-8",{fatal:true});
+  let bytes=0, parts=[];
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done)break;
+      bytes+=value.byteLength;
+      if(bytes>MAX_EVIDENCE_XML)throw evidenceError("liian suuri XML");
+      parts.push(dec.decode(value,{stream:true}));
+    }
+    parts.push(dec.decode());
+  } catch(e) {
+    try { await reader.cancel(); } catch {}
+    throw e instanceof FinlexError?e:evidenceError("katkaistu tai virheellinen XML-vastaus");
+  }
+  return parts.join("");
+}
+
+/**
+ * One exact official original Finnish statute XML. Not a current consolidated
+ * law, an effective-date interpretation, or a full-history attestation.
+ * No caching/retry, schema assumptions are deliberately narrow.
+ */
+export async function observeOriginalStatute({year,number}={}) {
+  if(!Number.isSafeInteger(year)||year<1800||year>9999||!Number.isSafeInteger(number)||number<1)
+    throw evidenceError("virheellinen säädöstunnus");
+  const url=originalUrl(year,number,"fin"), xml=await readOriginalEvidence(url);
+  evidenceXmlEnvelope(xml);
+  const doc=parseStatute(xml);
+  if(!doc)throw evidenceError("säädös puuttuu");
+  const only=(node,key,required=true)=>{
+    const rows=node?childrenNamed(node,key):[];
+    if(rows.length>1 || required&&rows.length!==1)throw evidenceError("ristiriitainen "+key);
+    return rows[0]??null;
+  };
+  const top=only(doc.root,"akomaNtoso"), act=only(top,"act");
+  if(top.attrs.xmlns!==AXN || act!==doc.act || act.attrs.contains!=="originalVersion" || act.attrs.name!=="main")
+    throw evidenceError("ei täsmällinen alkuperäissäädös");
+  const meta=only(act,"meta"), ident=only(meta,"identification"), work=only(ident,"FRBRWork"),
+    expr=only(ident,"FRBRExpression"), manif=only(ident,"FRBRManifestation");
+  const path="/akn/fi/act/statute/"+year+"/"+number, exp=path+"/fin@";
+  const v=(node,key,attribute="value",required=true)=>only(node,key,required)?.attrs[attribute]??null;
+  const dt=(node,name,required=true)=>{
+    const d=childrenNamed(node,"FRBRdate").filter(x=>x.attrs.name===name);
+    if(d.length>1||required&&d.length!==1||d.length&& !xmlDay(d[0].attrs.date))throw evidenceError("ristiriitainen "+name);
+    return d[0]?.attrs.date??null;
+  };
+  const eli=(node,suffix)=>{
+    const a=childrenNamed(node,"FRBRalias").filter(x=>x.attrs.name==="eli");
+    const expected="data.finlex.fi/eli/sd/"+year+"/"+number+suffix;
+    if(a.length!==1||!["http://"+expected,"https://"+expected].includes(a[0].attrs.value))throw evidenceError("ristiriitainen ELI");
+    return a[0].attrs.value;
+  };
+  const workURI=v(work,"FRBRuri"), exprURI=v(expr,"FRBRuri"), manifestationURI=v(manif,"FRBRuri");
+  const issued=dt(work,"dateIssued"), published=dt(work,"datePublished"), produced=dt(manif,"dateProduced",false);
+  if(workURI!==path || exprURI!==exp || manifestationURI!==exp+".akn" ||
+     v(work,"FRBRthis")!==path+"/!main" || v(expr,"FRBRthis")!==exp+"/!main" ||
+     v(manif,"FRBRthis")!==exp+"/!main.xml" || v(work,"FRBRnumber")!==String(number) ||
+     v(work,"FRBRcountry")!=="fi" || v(work,"FRBRsubtype")!=="statute" ||
+     v(work,"FRBRauthoritative")!=="true" || v(work,"FRBRprescriptive")!=="true" ||
+     v(expr,"FRBRlanguage","language")!=="fin" || v(manif,"FRBRformat")!=="xml" ||
+     dt(expr,"dateIssued")!==issued || dt(expr,"datePublished")!==published ||
+     dt(manif,"datePublished")!==published || issued>published)
+    throw evidenceError("säädöksen tunniste, kieli tai julkaisutieto ei täsmää");
+  const workELI=eli(work,"/alkup"), exprELI=eli(expr,"/alkup/fin"), manifestELI=eli(manif,"/alkup/fin/xml");
+  const versionNumber=v(expr,"FRBRversionNumber","value",false);
+  if(versionNumber!==null && (typeof versionNumber!=="string"||!versionNumber.trim()))throw evidenceError("virheellinen versiotieto");
+  // The existing metadata reader supplies raw structured flags, but they are
+  // optional in an original statute. Missing never means either in force or
+  // not in force; legal application clauses require human review.
+  const md=metadata(doc), prop=only(meta,"proprietary",false);
+  const type=v(prop,"finlex:typeStatute","refersTo",false),category=v(prop,"finlex:categoryStatute","refersTo",false);
+  const flag=v(prop,"finlex:isInForce","value",false), force=only(prop,"finlex:inForce",false);
+  const dateNodes=force?findAll(force,"finlex:dateEntryIntoForce"):[];
+  if(flag!==null&&!["true","false"].includes(flag)||dateNodes.length>1||dateNodes.length===1&&!xmlDay(dateNodes[0].attrs.date))
+    throw evidenceError("ristiriitainen voimassaolometatieto");
+  const entryDate=dateNodes[0]?.attrs.date??null;
+  if(md.dateIssued!==issued||md.language!=="fin"||md.eliWork!==workELI||md.eliExpression!==exprELI||
+      md.dateEntryIntoForce!==entryDate||(flag===null?md.isInForce!==null:md.isInForce!==(flag==="true")))
+    throw evidenceError("metatietojen tulkinta ristiriitainen");
+  // Index only candidate text anchors/hashes, not derived dates or copied
+  // law text. A phrase occurrence never decides legal applicability.
+  const candidates=[];
+  for(const p of findAll(act,"p")){
+    const txt=textOf(p), labels=[];
+    if(/\btulee voimaan\b/i.test(txt))labels.push("entry_phrase");
+    if(/\bsovelletaan ensimmäisen kerran\b/i.test(txt))labels.push("first_application_phrase");
+    if(!labels.length)continue;
+    let n=p; while(n&&!n.attrs.eId)n=n.parent;
+    candidates.push({labels,anchor:n?.attrs.eId??null,paragraphTextSha256:await evidenceTextHash(txt)});
+    if(candidates.length>20)throw evidenceError("liian monta aikaviitteen ehdokasta");
+  }
+  return {evidence:{scope:"statute-original-fin",year,number,url,workURI,expressionURI:exprURI,manifestationURI,
+    workELI,expressionELI:exprELI,manifestationELI:manifestELI,versionNumber,
+    dateIssued:issued,datePublished:published,dateProduced:produced,
+    sourceStatus:{contains:act.attrs.contains,subtype:v(work,"FRBRsubtype"),authoritative:v(work,"FRBRauthoritative"),
+      prescriptive:v(work,"FRBRprescriptive"),type,category,isInForce:flag,structuredEntryIntoForce:entryDate,listStatus:null},
+    responseTextSha256:await evidenceTextHash(xml),observedAt:new Date().toISOString(),
+    coverage:"unverified",reviewNeeded:true},dateReviewCandidates:candidates};
 }

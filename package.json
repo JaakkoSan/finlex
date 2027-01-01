@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node test/smoke.mjs && node test/runko.mjs"
+    "test": "node test/smoke.mjs && node test/runko.mjs",
+    "test:offline": "node test/offline.mjs && node test/runko.mjs && node --test test/vero-evidence.mjs test/statute-list-evidence.mjs test/statute-document-evidence.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
