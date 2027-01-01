@@ -125,6 +125,8 @@ async function get(url, ttl, { fresh = false } = {}) {
     }
     if (res.status === 404) return null;
     if (res.ok) {
+      if (fresh && (res.status !== 200 || res.headers.has("Content-Range")))
+        throw new TiedoteError("todistehaun vastaus ei ole kokonainen HTTP 200", res.status);
       if (fresh && (res.redirected || (res.url && new URL(res.url).href !== new URL(url).href)))
         throw new TiedoteError("todistehaun osoite vaihtui", 0);
       const body = await res.text();
@@ -456,10 +458,72 @@ export async function veroSearch({ query = "", types = [7], lang = "fi", sort = 
   return result;
 }
 
+// Narrow evidence-only lexical view of actual markup. Preserve source offsets,
+// so the existing 6000-character version-block boundary is still measured
+// against the original response. Strip inert text and angle brackets inside
+// attributes without interpreting a second layer of HTML. This is not a DOM,
+// CSS visibility check or a general HTML validator.
+function evidenceHtmlMarkup(html) {
+  const tag = /<\/?([a-z][\w:-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+  const rawText = new Set(["script","style","textarea","title","xmp","iframe","noembed","noframes","plaintext"]);
+  const inert = [];
+  const parts = [], htmlTags = [], metaTags = [];
+  let pos = 0, versionStart = -1;
+  const append = (from, to, hidden = false) => parts.push(hidden ? " ".repeat(to-from) : html.slice(from,to));
+  while (pos < html.length) {
+    const i = html.indexOf("<",pos);
+    if (i < 0) { append(pos,html.length,!!inert.length); break; }
+    append(pos,i,!!inert.length);
+    if (html.startsWith("<!--",i)) {
+      const end = html.indexOf("-->",i+4);
+      if (end < 0) throw veroEvidenceError("ohjesivun kommentti katkaistu");
+      pos=end+3; append(i,pos,true); continue;
+    }
+    if (/^<!doctype\b/i.test(html.slice(i,i+12))) {
+      const end=html.indexOf(">",i+2);
+      if(end<0) throw veroEvidenceError("ohjesivun dokumenttityyppi katkaistu");
+      pos=end+1; append(i,pos,true); continue;
+    }
+    tag.lastIndex = i;
+    const m=tag.exec(html);
+    if (!m) {
+      // A literal comparison sign in text is harmless. A markup-looking
+      // fragment must not let us resume inside a truncated attribute.
+      if (/^<\/?[a-z]/i.test(html.slice(i,i+3)) || /^<[!?/]/.test(html.slice(i,i+2)))
+        throw veroEvidenceError("ohjesivun tagi katkaistu tai tuntematon");
+      append(i,i+1,true); pos=i+1; continue;
+    }
+    const raw=m[0], name=m[1].toLowerCase(), closing=raw.startsWith("</");
+    pos=tag.lastIndex;
+    if (!closing && rawText.has(name)) {
+      if (name==="plaintext") { append(i,html.length,true);pos=html.length;break; }
+      const close=new RegExp("</"+name+"\\s*>","ig"); close.lastIndex=pos;
+      const end=close.exec(html);
+      if(!end)throw veroEvidenceError("ohjesivun raakateksti katkaistu");
+      pos=close.lastIndex;append(i,pos,true);continue;
+    }
+    if (name==="template" || name==="noscript") {
+      if (!closing) inert.push(name);
+      else if(inert.at(-1)===name)inert.pop();
+      else throw veroEvidenceError("ohjesivun inertti rakenne ristiriitainen");
+      append(i,pos,true);continue;
+    }
+    if (inert.length) { append(i,pos,true);continue; }
+    if (!closing && name==="html") htmlTags.push(raw);
+    if (!closing && name==="meta") metaTags.push(raw);
+    if (raw==='<div class="page-version">' && versionStart<0) versionStart=i;
+    // The scanner already consumed quoted attributes atomically. Hide
+    // pseudo-tags inside them from the legacy regex-based content readers.
+    parts.push("<"+raw.slice(1,-1).replace(/[<>]/g," ")+">");
+  }
+  if(inert.length)throw veroEvidenceError("ohjesivun inertti rakenne katkaistu");
+  return {markup:parts.join(""),versionStart,htmlTags,metaTags};
+}
+
 /** Ohjesivun versiotiedot (Antopäivä, Diaarinumero, Voimassaolo, Korvaa ohjeen ...) pareina [nimi, arvo]. */
-function pageVersionMeta(html, { strict = false } = {}) {
+function pageVersionMeta(html, { strict = false, evidenceMarkup } = {}) {
   const meta = [];
-  const pvStart = html.indexOf('<div class="page-version">');
+  const pvStart = strict ? evidenceMarkup.versionStart : html.indexOf('<div class="page-version">');
   let pvHtml = pvStart >= 0 ? html.slice(pvStart, pvStart + 6000) : "";
   let pvEnd;
   if (strict) {
@@ -496,7 +560,7 @@ function pageVersionMeta(html, { strict = false } = {}) {
     if (pvStart < 0 || pvEnd <= 0)
       throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu");
   } else pvEnd = pvHtml.search(/page-version__info--summary|<article/);
-  if (pvEnd > 0) pvHtml = pvHtml.slice(0, pvEnd);
+  if (pvEnd > 0) pvHtml = strict ? evidenceMarkup.markup.slice(pvStart,pvStart+pvEnd) : pvHtml.slice(0, pvEnd);
   for (const m of pvHtml.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/gi)) {
     const k = htmlText(m[1]);
     const v = htmlText(m[2]).replace(/\s+/g, " ");
@@ -670,13 +734,15 @@ export async function veroGuide(url, { evidence = false, rootFilter, contentId }
     if (evidence) throw veroEvidenceError("ohjesivua ei saatu");
     return null;
   }
-  const a = html.indexOf("<article");
-  const e = a >= 0 ? html.indexOf("</article>", a) : -1;
+  const evidenceMarkup = evidence ? evidenceHtmlMarkup(html) : null;
+  const content = evidenceMarkup?.markup ?? html;
+  const a = content.indexOf("<article");
+  const e = a >= 0 ? content.indexOf("</article>", a) : -1;
   if (a < 0 || e < 0) {
     if (evidence) throw veroEvidenceError("ohjesivun rakenne puutteellinen");
     return null;
   }
-  const art = html.slice(a, e);
+  const art = content.slice(a, e);
   const mb = art.search(/<div class="main-body">/i);
   if (mb < 0) {
     if (evidence) throw veroEvidenceError("ohjesivun sisältö puuttuu");
@@ -686,8 +752,8 @@ export async function veroGuide(url, { evidence = false, rootFilter, contentId }
   const end = body.search(/<div class="contentarea-main">|<div class="page-modified">/i);
   if (end >= 0) body = body.slice(0, end);
 
-  const title = htmlText(html.match(/<span id="main-heading">([\s\S]*?)<\/span>/i)?.[1] ?? html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? "");
-  const meta = pageVersionMeta(html, { strict: evidence });
+  const title = htmlText(content.match(/<span id="main-heading">([\s\S]*?)<\/span>/i)?.[1] ?? content.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? "");
+  const meta = pageVersionMeta(html, { strict: evidence, evidenceMarkup });
 
   const heads = [...body.matchAll(/<h([2-6])[^>]*>([\s\S]*?)<\/h\1>/gi)];
   const sections = [];
@@ -717,20 +783,20 @@ export async function veroGuide(url, { evidence = false, rootFilter, contentId }
     // ambiguous name/content/lang cannot silently resolve to the last value.
     const attrList = (tag, key) => [...tag.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g)]
       .filter(a => a[1].toLowerCase() === key).map(a => a[2] ?? a[3] ?? a[4] ?? "");
-    const htmlTags = [...html.matchAll(/<html\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)];
+    const htmlTags = evidenceMarkup.htmlTags;
     if (htmlTags.length > 1) throw veroEvidenceError("ohjesivulla useita html-juuria");
     if (htmlTags.length === 1) {
       for (const key of ["lang", "xml:lang"]) {
-        const languages = attrList(htmlTags[0][0], key);
+        const languages = attrList(htmlTags[0], key);
         if (languages.length > 1 || languages.some(lang => !/^fi(?:-FI)?$/i.test(lang)))
           throw veroEvidenceError("ohjesivun ilmoitettu kieli ei vastaa suomenkielistä hakua");
       }
     }
     const pageIds = [];
-    for (const m of html.matchAll(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
-      const names = attrList(m[0], "name");
+    for (const rawTag of evidenceMarkup.metaTags) {
+      const names = attrList(rawTag, "name");
       if (!names.some(n => n.toLowerCase() === "pageid")) continue;
-      const values = attrList(m[0], "content");
+      const values = attrList(rawTag, "content");
       if (names.length !== 1 || values.length !== 1)
         throw veroEvidenceError("ohjesivun pageID-attribuutit ristiriitaisia");
       pageIds.push(values[0]);

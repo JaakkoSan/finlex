@@ -197,3 +197,46 @@ test("legacy MCP ordinary types 8/9/10 and previous version preserve output",asy
     assert.equal(new URL(wire[0].url).searchParams.get("typeId"),String(id));
   }
 });
+
+test("fresh Vero search and guide require a complete HTTP200 without Content-Range",async()=>{
+ const url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/";
+ const opts={evidence:true,rootFilter:114,contentId:101};
+ for(const [status,headers] of [[206,{"Content-Range":"bytes 0-199/400"}],[200,{"Content-Range":"bytes 0-199/400"}]]){
+  globalThis.fetch=async()=>new Response(JSON.stringify(payload([row()])),{status,headers});
+  await assert.rejects(()=>veroSearch(opt),/kokonainen HTTP 200/);
+  globalThis.fetch=async()=>new Response(doc(101),{status,headers});
+  await assert.rejects(()=>veroGuide(url,opts),/kokonainen HTTP 200/);
+ }
+ // Non-evidence behavior remains unchanged; source-response hardening above
+ // is a strict evidence gate, not a new check on the legacy HTTP reader.
+ fake(payload([row()]),206);assert.equal((await veroSearch()).hits.length,1);
+ fake(doc(101),206);assert.equal((await veroGuide(url)).title,"TEST");
+ fake(doc(101));assert.equal((await veroGuide(url,opts)).evidence.contentId,101);
+});
+test("strict guide cannot derive metadata from inert HTML or pseudo-tags in attributes",async()=>{
+ const x=doc(101),url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/", opts={evidence:true,rootFilter:114,contentId:101};
+ const wrapDl=w=>x.replace(/<dl>([\s\S]*?)<\/dl>/,(_m,v)=>"<dl>"+w(v)+"</dl>");
+ for(const body of [
+   wrapDl(v=>"<!--"+v+"-->"),
+   wrapDl(v=>"<span data-note='"+v+"'>TEST</span>"),
+   wrapDl(v=>"<template>"+v+"</template>"),
+   wrapDl(v=>"<noscript>"+v+"</noscript>"),
+   x.replace(/<div class="page-version">[\s\S]*?<\/div>/,m=>"<!--"+m+"-->"),
+   x.replace(/<article>[\s\S]*?<\/article>/,m=>"<!--"+m+"-->")
+ ]){fake(body);await assert.rejects(()=>veroGuide(url,opts));}
+ // Non-rendered duplicate text must not invalidate an otherwise
+ // unambiguous active metadata value.
+ fake(x.replace("</dl>",'<!-- <dt>Diaarinumero</dt><dd>VH/999/00.01.00/2026</dd> --><span data-note="<dt>Diaarinumero</dt><dd>VH/998/00.01.00/2026</dd>">TEST</span></dl>'));
+ assert.equal((await veroGuide(url,opts)).evidence.diaari,"VH/101/00.01.00/2026");
+});
+test("strict guide identity requires an actual pageID tag outside inert content",async()=>{
+ const x=doc(101),url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/",opts={evidence:true,rootFilter:114,contentId:101};
+ const tag='<meta content="101" name="pageID">';
+ for(const hidden of ["<!--"+tag+"-->","<script>const text='"+tag+"';</script>","<template>"+tag+"</template>","<span data-note='"+tag+"'>test</span>"]){
+  fake(x.replace(tag,hidden));await assert.rejects(()=>veroGuide(url,opts));
+ }
+ // A template or script can contain a different, inactive pageID without
+ // introducing a fake second active identity.
+ fake(x.replace(tag,tag+'<script>const unused=\'<meta content="999" name="pageID">\';</script>'));
+ assert.equal((await veroGuide(url,opts)).evidence.contentId,101);
+});

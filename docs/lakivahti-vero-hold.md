@@ -23,6 +23,8 @@ IsLatestVersion:n, raakapäivän, raakaosoitteen ja tyypin; sivun kysely,
 määrät ja vastaanottoaika sekä dekoodatun vastaustekstin SHA256.
 Rajauksen vastainen URL tai mahdottomat sivumäärät estetään; aiempaa
 välimuistia ei käytetä eikä uudelleenohjausta hyväksytä todistehaussa.
+Tuore todistehaku edellyttää kokonaisen HTTP 200 -vastauksen ilman
+Content-Range-otsaketta; tavallisen haun HTTP-lukureitti säilyy ennallaan.
 
 `veroGuide(url,{evidence:true,rootFilter:114,contentId:...})` käyttää
 saman moduulin nykyistä artikkeli- ja versiotietojen jäsennystä; vaatii
@@ -51,7 +53,11 @@ versioilmoituksen, linkit ja sisäkkäiset div-lohkot ilman summary-elementtiä.
 Strict rajaus laskee varsinaisen page-version-juuren tasapainotetun
 rakenteellisen sulkeutumisen samassa 6000 merkin budjetissa; ei venytetä
 lukua myöhempään artikkeliin. Kommentit ja lainatut attribuutit eivät
-vaikuta syvyyteen, raw-text-elementit estävät todisteen. Peräkkäinen
+vaikuta syvyyteen, raw-text-elementit versiolohkossa estävät todisteen.
+Tiukka lukureitti ei myöskään poimi metatietoja, pageID:tä tai artikkelia
+kommenteista, raakatekstistä, inerteistä template/noscript-lohkoista
+tai lainattujen attribuuttien näennäisistä tageista. Tämä ei ole
+HTML:n täydellinen DOM- tai CSS-näkyvyyden validointi. Peräkkäinen
 merkkijonotarkistus ei hyppää katkenneen kommentin tai lainatun attribuutin
 sisäiseen sulkevaan tagiin; budjetin katkaisema rakenne estää todistamisen. Voimassaolo säilyy raakana (esim. Toistaiseksi), ei
 automaattista voimassaolopäätelmää.
