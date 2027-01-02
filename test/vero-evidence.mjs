@@ -34,7 +34,7 @@ test("root 114 keeps explicit source ids, raw dates and fresh page observation",
  fake(payload([row(101),row(102,false)],3,true));
  const r=await veroSearch(opt),u=new URL(wire[0].url);
  assert.equal(u.searchParams.get("rootFilter"),"114");assert.equal(u.searchParams.get("showAllVersions"),"true");
- assert.equal(wire[0].options.redirect,"error");assert.equal(wire[0].options.cache,"no-store");
+ assert.equal(wire[0].options.redirect,"manual");assert.equal(wire[0].options.cache,"no-store");
  assert.deepEqual(r.hits.map(x=>[x.contentId,x.rawLatest]),[[101,true],[102,false]]);
  assert.equal(r.hits[0].rawDate,"30.12.2026");assert.equal(r.evidence.coverage,"unverified");
  assert.equal(r.evidence.returned,2);assert.equal(r.evidence.totalCount,3);assert.equal(r.evidence.hasMore,true);
@@ -239,4 +239,14 @@ test("strict guide identity requires an actual pageID tag outside inert content"
  // introducing a fake second active identity.
  fake(x.replace(tag,tag+'<script>const unused=\'<meta content="999" name="pageID">\';</script>'));
  assert.equal((await veroGuide(url,opts)).evidence.contentId,101);
+});
+
+test("manual redirect response cannot become Vero search or guide evidence",async()=>{
+ for(const [operation,body] of [[()=>veroSearch(opt),JSON.stringify(payload([row()]))],[()=>veroGuide("https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/",{evidence:true,rootFilter:114,contentId:101}),doc(101)]]){
+  for(const status of [301,302,307,308]){
+   wire=[];globalThis.fetch=async (url,options)=>{wire.push({url,options});return new Response(body,{status,headers:{Location:"https://example.invalid/fixture"}});};
+   await assert.rejects(operation,/uudelleenohjausta/);
+   assert.equal(wire.length,1);assert.equal(wire[0].options.redirect,"manual");
+  }
+ }
 });

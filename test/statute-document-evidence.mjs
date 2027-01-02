@@ -16,7 +16,7 @@ test("exact identity, publication/issue and hash, no inferred effect/applicable 
  assert.equal(e.workURI,P);assert.equal(e.expressionURI,E);assert.equal(e.dateIssued,"2026-10-09");assert.equal(e.datePublished,"2026-10-12");
  assert.equal(e.sourceStatus.structuredEntryIntoForce,null);assert.equal(e.sourceStatus.isInForce,null);assert.equal(e.sourceStatus.listStatus,null);assert.equal(e.coverage,"unverified");assert.equal(e.reviewNeeded,true);
  assert.match(e.responseTextSha256,/^[a-f0-9]{64}$/);assert.deepEqual(g.dateReviewCandidates.map(x=>[x.labels,x.anchor]),[[["entry_phrase"],"test-dates"],[["first_application_phrase"],"test-dates"]]);
- assert.equal(calls.length,1);assert.equal(calls[0].options.redirect,"error");assert.equal(calls[0].options.cache,"no-store");
+ assert.equal(calls.length,1);assert.equal(calls[0].options.redirect,"manual");assert.equal(calls[0].options.cache,"no-store");
  assert.equal(metadata(parseStatute(body())).dateIssued,"2026-10-09");assert.equal(metadata(parseStatute(body())).dateEntryIntoForce,null);
 });
 test("wrong FRBR identity, duplicate dates/attributes, and inconsistent metadata are rejected",async()=>{
@@ -40,4 +40,22 @@ test("evidence denies decoy namespace binding while unchanged legacy parser rema
   body().replace("<identification>",'<identification xmlns="urn:decoy">'),
   body().replace('xmlns:finlex="http://data.finlex.fi/schema/finlex"','xmlns:finlex="urn:decoy"'),
  ]){fake(bad);await assert.rejects(()=>observeOriginalStatute({year:y,number:n}),/nimiavaruu/);assert(metadata(parseStatute(bad)));}
+});
+
+test("optional version element must have a nonblank value when present",async()=>{
+ const doc=body();
+ fake(doc);assert.equal((await observeOriginalStatute({year:y,number:n})).evidence.versionNumber,null);
+ fake(doc.replace("</FRBRExpression>",'<FRBRversionNumber value="2"/></FRBRExpression>'));
+ assert.equal((await observeOriginalStatute({year:y,number:n})).evidence.versionNumber,"2");
+ for(const field of ['<FRBRversionNumber/>','<FRBRversionNumber value=""/>','<FRBRversionNumber value="   "/>']){
+  fake(doc.replace("</FRBRExpression>",field+'</FRBRExpression>'));
+  await assert.rejects(()=>observeOriginalStatute({year:y,number:n}),/versiotieto/);
+ }
+});
+test("manual redirect responses never become original statute evidence",async()=>{
+ for(const status of [301,302,307,308]){
+  fake(body(),status,{Location:"https://example.invalid/fixture"});
+  await assert.rejects(()=>observeOriginalStatute({year:y,number:n}),/HTTP 200/);
+  assert.equal(calls.length,1);assert.equal(calls[0].options.redirect,"manual");
+ }
 });

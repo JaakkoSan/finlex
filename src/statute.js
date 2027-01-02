@@ -460,7 +460,7 @@ async function readOriginalEvidence(url) {
   let res;
   try {
     res=await fetch(url,{headers:{"User-Agent":"finlex-mcp/1.18 (Lakivahti HOLD)",Accept:"application/xml"},
-      cache:"no-store",redirect:"error"});
+      cache:"no-store",redirect:"manual"});
   } catch { throw evidenceError("lähdeyhteys epäonnistui"); }
   if (res.status!==200 || res.headers.has("Content-Range") || res.redirected ||
       (res.url && new URL(res.url).href!==new URL(url).href) || !res.body)
@@ -531,8 +531,9 @@ export async function observeOriginalStatute({year,number}={}) {
      dt(manif,"datePublished")!==published || issued>published)
     throw evidenceError("säädöksen tunniste, kieli tai julkaisutieto ei täsmää");
   const workELI=eli(work,"/alkup"), exprELI=eli(expr,"/alkup/fin"), manifestELI=eli(manif,"/alkup/fin/xml");
-  const versionNumber=v(expr,"FRBRversionNumber","value",false);
-  if(versionNumber!==null && (typeof versionNumber!=="string"||!versionNumber.trim()))throw evidenceError("virheellinen versiotieto");
+  const versionElement=only(expr,"FRBRversionNumber",false);
+  const versionNumber=versionElement?.attrs.value??null;
+  if(versionElement && (typeof versionNumber!=="string"||!versionNumber.trim()))throw evidenceError("virheellinen versiotieto");
   // The existing metadata reader supplies raw structured flags, but they are
   // optional in an original statute. Missing never means either in force or
   // not in force; legal application clauses require human review.

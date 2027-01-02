@@ -117,12 +117,15 @@ async function get(url, ttl, { fresh = false } = {}) {
     let res;
     try {
       await polite(url);
-      res = await fetch(url, { headers: { "User-Agent": USER_AGENT, "Accept-Language": "fi", Accept: "application/rss+xml, application/xml, text/xml, text/html;q=0.8" }, ...(fresh ? { redirect: "error", cache: "no-store" } : {}) });
+      res = await fetch(url, { headers: { "User-Agent": USER_AGENT, "Accept-Language": "fi", Accept: "application/rss+xml, application/xml, text/xml, text/html;q=0.8" }, ...(fresh ? { redirect: "manual", cache: "no-store" } : {}) });
     } catch (e) {
       last = new TiedoteError(`yhteys epäonnistui: ${e?.message ?? e}`, 0);
       await sleep(500 * 2 ** attempt);
       continue;
     }
+    // Workers tukee manual-tilaa; todistehaun 3xx-vastausta ei seurata.
+    if (fresh && res.status >= 300 && res.status < 400)
+      throw new TiedoteError("todistehaun uudelleenohjausta ei seurata", res.status);
     if (res.status === 404) return null;
     if (res.ok) {
       if (fresh && (res.status !== 200 || res.headers.has("Content-Range")))

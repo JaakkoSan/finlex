@@ -42,7 +42,7 @@ test("fresh mode bypasses legacy cache and redirects, default fetchText behavior
  let reads=0;globalThis.caches={default:{match:async()=>{reads++;return new Response(JSON.stringify([row(90)]));},put:async()=>{throw Error("unexpected cache write");}}};
  try{fake([row(1)]);const old=JSON.parse(await fetchText(API_BASE+"/test",{accept:"application/json"}));assert.equal(old[0].akn_uri,row(90).akn_uri);
  const fresh=await observeStatuteListPage({year:2026,limit:2});assert.equal(fresh.rows[0].number,1);assert.equal(reads,1);
- assert.equal(requests[0].options.cache,"no-store");assert.equal(requests[0].options.redirect,"error");}finally{delete globalThis.caches;}
+ assert.equal(requests[0].options.cache,"no-store");assert.equal(requests[0].options.redirect,"manual");}finally{delete globalThis.caches;}
 });
 test("partial HTTP 206 or Content-Range on 200 is not an end-of-sequence observation",async()=>{
  for(const [status,headers] of [[206,{"Content-Range":"bytes 0-19/120"}],[200,{"Content-Range":"bytes 0-19/120"}]]){
@@ -57,4 +57,12 @@ test("raw AKN URI must be canonical, not a normalized alias",async()=>{
    fake([{...row(1),akn_uri:raw}]);await assert.rejects(()=>observeStatuteListPage({year:2026,limit:2}));
  }
  fake([row(1)]);assert.equal((await observeStatuteListPage({year:2026,limit:2})).rows[0].akn_uri,expected);
+});
+
+test("manual redirect responses cannot become statute list evidence",async()=>{
+ for(const status of [301,302,307,308]){
+  requests=[];globalThis.fetch=async (url,options)=>{requests.push({url,options});return new Response(JSON.stringify([row(1)]),{status,headers:{Location:"https://example.invalid/fixture"}});};
+  await assert.rejects(()=>observeStatuteListPage({year:2026,limit:2}),/uudelleenohjausta/);
+  assert.equal(requests.length,1);assert.equal(requests[0].options.redirect,"manual");
+ }
 });

@@ -46,13 +46,16 @@ export async function fetchText(url, { ttl = 3600, accept = "application/xml", f
     try {
       res = await fetch(url, {
         headers: { "User-Agent": USER_AGENT, Accept: accept, "Accept-Encoding": "gzip" },
-        ...(fresh ? { redirect: "error", cache: "no-store" } : {}),
+        ...(fresh ? { redirect: "manual", cache: "no-store" } : {}),
       });
     } catch (e) {
       lastErr = e;
       if (!fresh || attempt + 1 < attempts) await sleep(500 * 2 ** attempt);
       continue;
     }
+    // Workers tukee manual-tilaa; todistehaun 3xx-vastausta ei seurata.
+    if (fresh && res.status >= 300 && res.status < 400)
+      throw new FinlexError("Todistehaun uudelleenohjausta ei seurata", res.status);
     if (res.status === 404) {
       if (cache) {
         await cache.put(cacheKey, new Response("", { status: 404, headers: { "Cache-Control": "max-age=600" } }));
