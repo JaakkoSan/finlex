@@ -104,8 +104,9 @@ async function polite(url) {
   if (at > now) await sleep(at - now);
 }
 
-async function get(url, ttl) {
-  const cache = cacheApi();
+async function get(url, ttl, { fresh = false } = {}) {
+  // Evidence reads must not turn a cached page into a fresh observation.
+  const cache = fresh ? null : cacheApi();
   const key = new Request(url);
   if (cache) {
     const hit = await cache.match(key);
@@ -116,14 +117,21 @@ async function get(url, ttl) {
     let res;
     try {
       await polite(url);
-      res = await fetch(url, { headers: { "User-Agent": USER_AGENT, "Accept-Language": "fi", Accept: "application/rss+xml, application/xml, text/xml, text/html;q=0.8" } });
+      res = await fetch(url, { headers: { "User-Agent": USER_AGENT, "Accept-Language": "fi", Accept: "application/rss+xml, application/xml, text/xml, text/html;q=0.8" }, ...(fresh ? { redirect: "manual", cache: "no-store" } : {}) });
     } catch (e) {
       last = new TiedoteError(`yhteys epäonnistui: ${e?.message ?? e}`, 0);
       await sleep(500 * 2 ** attempt);
       continue;
     }
+    // Workers tukee manual-tilaa; todistehaun 3xx-vastausta ei seurata.
+    if (fresh && res.status >= 300 && res.status < 400)
+      throw new TiedoteError("todistehaun uudelleenohjausta ei seurata", res.status);
     if (res.status === 404) return null;
     if (res.ok) {
+      if (fresh && (res.status !== 200 || res.headers.has("Content-Range")))
+        throw new TiedoteError("todistehaun vastaus ei ole kokonainen HTTP 200", res.status);
+      if (fresh && (res.redirected || (res.url && new URL(res.url).href !== new URL(url).href)))
+        throw new TiedoteError("todistehaun osoite vaihtui", 0);
       const body = await res.text();
       if (cache) await cache.put(key, new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": `max-age=${ttl}` } }));
       return body;
@@ -364,48 +372,209 @@ export const VERO_TYPES = {
   kvl: { id: 10, name: "KVL:n ennakkoratkaisu" },
 };
 
-/** Hakee vero.fi:n hausta. Palauttaa { total, hasMore, hits: [{ title, url, date (ISO), type, latest, excerpt, tags }] }. */
-export async function veroSearch({ query = "", types = [7], lang = "fi", sort = 0, page = 1, pageSize = 10, all = false, year } = {}) {
+// Lakivahti uses the explicitly selected official content root, not every
+// instruction page returned by type=7. Search API documentation 17.12.2026.
+const VERO_EVIDENCE_ROOTS = new Map([
+  [114, "/syventavat-vero-ohjeet/"],
+  [62616, "/tulorekisteri/"],
+]);
+const positiveInt = n => Number.isSafeInteger(n) && n > 0;
+const veroEvidenceError = msg => new TiedoteError("Verohallinnon lähdetieto puutteellinen: " + msg, 0);
+function veroVersionDate(s) {
+  const m = String(s ?? "").match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (!m) return null;
+  const date = `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  return Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date ? date : null;
+}
+function veroRootURL(url, root) {
+  try {
+    const u = new URL(url, VERO);
+    const prefix = VERO_EVIDENCE_ROOTS.get(root);
+    return prefix && u.protocol === "https:" && /^(www\.)?vero\.fi$/.test(u.hostname) &&
+      !u.username && !u.password && !u.port && u.pathname.startsWith(prefix) ? u.href : null;
+  } catch { return null; }
+}
+async function textDigest(text) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),
+    b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Normal search keeps its established return shape; malformed provider
+ * responses never count as zero hits. evidence=true is a fresh, root-scoped
+ * *page* observation, not a complete or atomic history of the authority.
+ */
+export async function veroSearch({ query = "", types = [7], lang = "fi", sort = 0, page = 1, pageSize = 10, all = false, year, rootFilter, evidence = false } = {}) {
+  if (rootFilter !== undefined && !VERO_EVIDENCE_ROOTS.has(rootFilter)) throw veroEvidenceError("tuntematon lähderajaus");
+  if (!positiveInt(page) || !positiveInt(pageSize) || pageSize > 50 || !Number.isSafeInteger(page * pageSize))
+    throw veroEvidenceError("sivun numero tai koko virheellinen");
+  if (evidence && (!VERO_EVIDENCE_ROOTS.has(rootFilter) || lang !== "fi" || sort !== 1 || all !== true ||
+      !Array.isArray(types) || types.length !== 1 || types[0] !== 7)) throw veroEvidenceError("todistehaku vaatii rajatun ohjehaun ja sivun");
   const q = new URLSearchParams({ query, language: lang, page: String(page), pageSize: String(pageSize) });
   for (const t of types) q.append("typeId", String(t));
   if (sort) q.set("sort", String(sort));
   if (all) q.set("showAllVersions", "true");
   if (year) q.set("year", String(year));
-  const body = await get(`${VERO}/api/search/results?${q}`, 3600);
-  if (!body) return { total: 0, hasMore: false, hits: [] };
+  if (rootFilter !== undefined) q.set("rootFilter", String(rootFilter));
+  const body = await get(`${VERO}/api/search/results?${q}`, 3600, { fresh: evidence });
+  if (!body) throw veroEvidenceError("hakuvastaus puuttuu");
   let d;
-  try {
-    d = JSON.parse(body);
-  } catch {
-    throw new TiedoteError("Verohallinnon haku palautti virheellisen vastauksen.", 0);
-  }
-  const iso = (s) => {
-    const m = String(s ?? "").match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-    return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
+  try { d = JSON.parse(body); }
+  catch { throw veroEvidenceError("virheellinen JSON"); }
+  if (!d || !Array.isArray(d.Hits) || !Number.isSafeInteger(d.TotalCount) || d.TotalCount < 0 ||
+      typeof d.HasMore !== "boolean" || d.Hits.length > d.TotalCount)
+    throw veroEvidenceError("Hits, TotalCount tai HasMore puuttuu tai on virheellinen");
+  const start = (page - 1) * pageSize;
+  const expected = Math.min(pageSize, Math.max(0, d.TotalCount - start));
+  if (d.Hits.length !== expected || d.HasMore !== (start + expected < d.TotalCount))
+    throw veroEvidenceError("sivun määrät eivät täsmää");
+  const ids = new Set();
+  const hits = d.Hits.map((h) => {
+    if (!h || typeof h !== "object" || typeof h.Title !== "string" || !h.Title.trim() ||
+        typeof h.FriendlyUrl !== "string" || !h.FriendlyUrl || typeof h.IsLatestVersion !== "boolean")
+      throw veroEvidenceError("hakutuloksen tunnistetiedot tai versiotila puuttuvat");
+    const scoped = rootFilter === undefined ? null : veroRootURL(h.FriendlyUrl, rootFilter);
+    if (rootFilter !== undefined && !scoped) throw veroEvidenceError("hakutulos ei vastaa lähderajausta");
+    const date = veroVersionDate(h.Date);
+    if (evidence && (!positiveInt(h.ContentId) || !date || ids.has(h.ContentId) || h.ContentType !== "Instruction"))
+      throw veroEvidenceError("tarkka ContentId, päivä tai ohjetyyppi puuttuu, tai ContentId toistuu sivulla");
+    ids.add(h.ContentId);
+    return {
+      title: decode(h.Title).trim(),
+      url: scoped ?? (h.FriendlyUrl.startsWith("http") ? h.FriendlyUrl : `${VERO}${h.FriendlyUrl}`),
+      date,
+      type: h.ContentTypeLocalized ?? h.ContentType ?? null,
+      latest: h.IsLatestVersion,
+      excerpt: h.Text ? htmlText(String(h.Text).replace(/<mark[^>]*>|<\/mark>/g, "")).replace(/\s+/g, " ").trim() : null,
+      tags: h.TagNames ?? [],
+      ...(evidence ? { contentId: h.ContentId, rawDate: h.Date, rawLatest: h.IsLatestVersion,
+        rawType: h.ContentType ?? null, rawUrl: h.FriendlyUrl } : {}),
+    };
+  });
+  const result = { total: d.TotalCount, hasMore: d.HasMore, hits };
+  if (evidence) result.evidence = {
+    rootFilter, query, types: [...types], lang, sort, page, pageSize, all, year: year ?? null,
+    totalCount: d.TotalCount, hasMore: d.HasMore, returned: hits.length,
+    observedAt: new Date().toISOString(), responseTextSha256: await textDigest(body),
+    coverage: "unverified", // The API documents offset pagination, not a pinned snapshot.
   };
-  const hits = (d.Hits ?? []).map((h) => ({
-    title: decode(h.Title ?? "").trim(),
-    url: h.FriendlyUrl?.startsWith("http") ? h.FriendlyUrl : `${VERO}${h.FriendlyUrl ?? ""}`,
-    date: iso(h.Date),
-    type: h.ContentTypeLocalized ?? h.ContentType ?? null,
-    latest: h.IsLatestVersion !== false,
-    excerpt: h.Text ? htmlText(String(h.Text).replace(/<mark[^>]*>|<\/mark>/g, "")).replace(/\s+/g, " ").trim() : null,
-    tags: h.TagNames ?? [],
-  }));
-  return { total: d.TotalCount ?? hits.length, hasMore: !!d.HasMore, hits };
+  return result;
+}
+
+// Narrow evidence-only lexical view of actual markup. Preserve source offsets,
+// so the existing 6000-character version-block boundary is still measured
+// against the original response. Strip inert text and angle brackets inside
+// attributes without interpreting a second layer of HTML. This is not a DOM,
+// CSS visibility check or a general HTML validator.
+function evidenceHtmlMarkup(html) {
+  const tag = /<\/?([a-z][\w:-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+  const rawText = new Set(["script","style","textarea","title","xmp","iframe","noembed","noframes","plaintext"]);
+  const inert = [];
+  const parts = [], htmlTags = [], metaTags = [], activeRawTextStarts = [];
+  let pos = 0, versionStart = -1;
+  const append = (from, to, hidden = false) => parts.push(hidden ? " ".repeat(to-from) : html.slice(from,to));
+  while (pos < html.length) {
+    const i = html.indexOf("<",pos);
+    if (i < 0) { append(pos,html.length,!!inert.length); break; }
+    append(pos,i,!!inert.length);
+    if (html.startsWith("<!--",i)) {
+      const end = html.indexOf("-->",i+4);
+      if (end < 0) throw veroEvidenceError("ohjesivun kommentti katkaistu");
+      pos=end+3; append(i,pos,true); continue;
+    }
+    if (/^<!doctype\b/i.test(html.slice(i,i+12))) {
+      const end=html.indexOf(">",i+2);
+      if(end<0) throw veroEvidenceError("ohjesivun dokumenttityyppi katkaistu");
+      pos=end+1; append(i,pos,true); continue;
+    }
+    tag.lastIndex = i;
+    const m=tag.exec(html);
+    if (!m) {
+      // A literal comparison sign in text is harmless. A markup-looking
+      // fragment must not let us resume inside a truncated attribute.
+      if (/^<\/?[a-z]/i.test(html.slice(i,i+3)) || /^<[!?/]/.test(html.slice(i,i+2)))
+        throw veroEvidenceError("ohjesivun tagi katkaistu tai tuntematon");
+      append(i,i+1,true); pos=i+1; continue;
+    }
+    const raw=m[0], name=m[1].toLowerCase(), closing=raw.startsWith("</");
+    pos=tag.lastIndex;
+    if (!closing && rawText.has(name)) {
+      if (!inert.length) activeRawTextStarts.push(i);
+      if (name==="plaintext") { append(i,html.length,true);pos=html.length;break; }
+      const close=new RegExp("</"+name+"\\s*>","ig"); close.lastIndex=pos;
+      const end=close.exec(html);
+      if(!end)throw veroEvidenceError("ohjesivun raakateksti katkaistu");
+      pos=close.lastIndex;append(i,pos,true);continue;
+    }
+    if (name==="template" || name==="noscript") {
+      if (!closing) inert.push(name);
+      else if(inert.at(-1)===name)inert.pop();
+      else throw veroEvidenceError("ohjesivun inertti rakenne ristiriitainen");
+      append(i,pos,true);continue;
+    }
+    if (inert.length) { append(i,pos,true);continue; }
+    if (!closing && name==="html") htmlTags.push(raw);
+    if (!closing && name==="meta") metaTags.push(raw);
+    if (raw==='<div class="page-version">' && versionStart<0) versionStart=i;
+    // The scanner already consumed quoted attributes atomically. Hide
+    // pseudo-tags inside them from the legacy regex-based content readers.
+    parts.push("<"+raw.slice(1,-1).replace(/[<>]/g," ")+">");
+  }
+  if(inert.length)throw veroEvidenceError("ohjesivun inertti rakenne katkaistu");
+  return {markup:parts.join(""),versionStart,htmlTags,metaTags,activeRawTextStarts};
 }
 
 /** Ohjesivun versiotiedot (Antopäivä, Diaarinumero, Voimassaolo, Korvaa ohjeen ...) pareina [nimi, arvo]. */
-function pageVersionMeta(html) {
+function pageVersionMeta(html, { strict = false, evidenceMarkup } = {}) {
   const meta = [];
-  const pvStart = html.indexOf('<div class="page-version">');
-  let pvHtml = pvStart >= 0 ? html.slice(pvStart, pvStart + 6000) : "";
-  const pvEnd = pvHtml.search(/page-version__info--summary|<article/);
+  const pvStart = strict ? evidenceMarkup.versionStart : html.indexOf('<div class="page-version">');
+  const markup = strict ? evidenceMarkup.markup : html;
+  let pvHtml = pvStart >= 0 ? markup.slice(pvStart, pvStart + 6000) : "";
+  let pvEnd;
+  if (strict) {
+    // Older pages have a version notice and links but no summary marker.
+    // Balance the actual version root's nested div tags within the same
+    // budget; do not extend to an unrelated article or truncate the block.
+    // In strict mode the earlier lexical pass has already masked inert
+    // blocks in the same character positions. Count only those visible tags.
+    let depth = 0;
+    pvEnd = -1;
+    const tag = /<\/?[a-z][\w:-]*\b(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+    for (let pos = 0; pos < pvHtml.length;) {
+      const i = pvHtml.indexOf("<", pos);
+      if (i < 0) break;
+      if (pvHtml.startsWith("<!--", i)) {
+        const commentEnd = pvHtml.indexOf("-->", i + 4);
+        if (commentEnd < 0)
+          throw veroEvidenceError("ohjesivun versiolohkon kommentti katkaistu");
+        pos = commentEnd + 3;
+        continue;
+      }
+      // Never resume the scan at an inner '<' when a tag or its quoted
+      // attribute is truncated at the budget. It is not a trusted close.
+      tag.lastIndex = i;
+      const m = tag.exec(pvHtml);
+      if (!m) throw veroEvidenceError("ohjesivun versiolohkon tagi katkaistu tai tuntematon");
+      pos = tag.lastIndex;
+      if (/^<(?:script|style|textarea|title)\b/i.test(m[0]))
+        throw veroEvidenceError("ohjesivun versiolohkon rakenne ei ole todennettavissa");
+      if (/^<div\b/i.test(m[0])) depth++;
+      else if (/^<\/div\b/i.test(m[0]) && --depth === 0) { pvEnd = i; break; }
+    }
+    if (pvStart < 0 || pvEnd <= 0)
+      throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu tai lohko on katkaistu");
+    // Lexical masking preserves offsets but hides raw-text tags from the
+    // depth scanner. Active raw-text markup within the version root is
+    // still outside the evidence contract; inert templates and unrelated
+    // page scripts remain masked, not counted as metadata.
+    if (evidenceMarkup.activeRawTextStarts.some(i => i >= pvStart && i < pvStart + pvEnd))
+      throw veroEvidenceError("ohjesivun versiolohkon rakenne ei ole todennettavissa");
+  } else pvEnd = pvHtml.search(/page-version__info--summary|<article/);
   if (pvEnd > 0) pvHtml = pvHtml.slice(0, pvEnd);
   for (const m of pvHtml.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/gi)) {
     const k = htmlText(m[1]);
     const v = htmlText(m[2]).replace(/\s+/g, " ");
-    if (k && v) meta.push([k, v]);
+    if (k && (v || strict)) meta.push([k, v]);
   }
   return meta;
 }
@@ -556,7 +725,7 @@ const AUTHOR_RE = /^(johtava |vanhempi |erikois)?(vero)?(asiantuntija|ylitarkast
  * rakenne: { title, meta: [[nimi, arvo]], intro, sections: [{ num, title, level, text }] }.
  * null, jos sivu ei ole tällainen ohjesivu.
  */
-export async function veroGuide(url) {
+export async function veroGuide(url, { evidence = false, rootFilter, contentId } = {}) {
   let u;
   try {
     u = new URL(url);
@@ -565,23 +734,36 @@ export async function veroGuide(url) {
   }
   if (u.protocol !== "https:" || !/^(www\.)?vero\.fi$/.test(u.hostname)) return null;
   u.hash = "";
+  if (evidence && (!VERO_EVIDENCE_ROOTS.has(rootFilter) || !veroRootURL(u.href, rootFilter) || !positiveInt(contentId)))
+    throw veroEvidenceError("ohjeen lähderajaus tai ContentId puuttuu");
   const key = `${u.href}${u.href.includes("?") ? "&" : "?"}_ohje=2`;
-  const hit = await cacheGetJson(key);
+  const hit = evidence ? null : await cacheGetJson(key);
   if (hit) return hit;
-  const html = await get(u.href, 0);
-  if (!html) return null;
-  const a = html.indexOf("<article");
-  const e = a >= 0 ? html.indexOf("</article>", a) : -1;
-  if (a < 0 || e < 0) return null;
-  const art = html.slice(a, e);
+  const html = await get(u.href, 0, { fresh: evidence });
+  if (!html) {
+    if (evidence) throw veroEvidenceError("ohjesivua ei saatu");
+    return null;
+  }
+  const evidenceMarkup = evidence ? evidenceHtmlMarkup(html) : null;
+  const content = evidenceMarkup?.markup ?? html;
+  const a = content.indexOf("<article");
+  const e = a >= 0 ? content.indexOf("</article>", a) : -1;
+  if (a < 0 || e < 0) {
+    if (evidence) throw veroEvidenceError("ohjesivun rakenne puutteellinen");
+    return null;
+  }
+  const art = content.slice(a, e);
   const mb = art.search(/<div class="main-body">/i);
-  if (mb < 0) return null;
+  if (mb < 0) {
+    if (evidence) throw veroEvidenceError("ohjesivun sisältö puuttuu");
+    return null;
+  }
   let body = art.slice(mb).replace(/<div class="main-body">/i, "");
   const end = body.search(/<div class="contentarea-main">|<div class="page-modified">/i);
   if (end >= 0) body = body.slice(0, end);
 
-  const title = htmlText(html.match(/<span id="main-heading">([\s\S]*?)<\/span>/i)?.[1] ?? html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? "");
-  const meta = pageVersionMeta(html);
+  const title = htmlText(content.match(/<span id="main-heading">([\s\S]*?)<\/span>/i)?.[1] ?? content.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? "");
+  const meta = pageVersionMeta(html, { strict: evidence, evidenceMarkup });
 
   const heads = [...body.matchAll(/<h([2-6])[^>]*>([\s\S]*?)<\/h\1>/gi)];
   const sections = [];
@@ -599,8 +781,55 @@ export async function veroGuide(url) {
     while (lines.length && lines[lines.length - 1].length < 90 && AUTHOR_RE.test(lines[lines.length - 1])) lines.pop();
     last.text = lines.join("\n");
   }
-  if (!sections.length && !intro) return null;
+  if (!sections.length && !intro) {
+    if (evidence) throw veroEvidenceError("ohjesivun sisältö tyhjä");
+    return null;
+  }
   const out = { title, meta, intro, sections, url: u.href };
-  await cachePutJson(key, out, 86400);
+  if (evidence) {
+    // Official pageId is the exact version, not the numerical URL family.
+    // Read meta attributes irrespective of order; a disagreement is not a match.
+    // Keep every attribute occurrence, including empty/unquoted values, so
+    // ambiguous name/content/lang cannot silently resolve to the last value.
+    const attrList = (tag, key) => [...tag.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g)]
+      .filter(a => a[1].toLowerCase() === key).map(a => a[2] ?? a[3] ?? a[4] ?? "");
+    const htmlTags = evidenceMarkup.htmlTags;
+    if (htmlTags.length > 1) throw veroEvidenceError("ohjesivulla useita html-juuria");
+    if (htmlTags.length === 1) {
+      for (const key of ["lang", "xml:lang"]) {
+        const languages = attrList(htmlTags[0], key);
+        if (languages.length > 1 || languages.some(lang => !/^fi(?:-FI)?$/i.test(lang)))
+          throw veroEvidenceError("ohjesivun ilmoitettu kieli ei vastaa suomenkielistä hakua");
+      }
+    }
+    const pageIds = [];
+    for (const rawTag of evidenceMarkup.metaTags) {
+      const names = attrList(rawTag, "name");
+      if (!names.some(n => n.toLowerCase() === "pageid")) continue;
+      const values = attrList(rawTag, "content");
+      if (names.length !== 1 || values.length !== 1)
+        throw veroEvidenceError("ohjesivun pageID-attribuutit ristiriitaisia");
+      pageIds.push(values[0]);
+    }
+    const val = re => {
+      const values = meta.filter(([k]) => re.test(k)).map(([,v]) => v);
+      if (values.length > 1) throw veroEvidenceError("ohjesivun versiotieto toistuu");
+      return values[0] ?? null;
+    };
+    const diaari = asDiaari(val(/^Diaarinumero$/i));
+    const issued = val(/^Antopäivä$/i), validity = val(/^Voimassaolo$/i);
+    const replacesText = val(/^Korvaa ohjeen$/i);
+    if (pageIds.length !== 1 || pageIds[0] !== String(contentId) || !diaari ||
+        !veroVersionDate(issued) || !validity)
+      throw veroEvidenceError("ohjesivun tunniste, diaari, antopäivä tai voimassaolo ei täsmää");
+    const replacesDiaari = (replacesText?.match(DIAARI_ANY) ?? []).map(normDiaari);
+    if (replacesText && !replacesDiaari.length) throw veroEvidenceError("korvattu diaari jäi tunnistamatta");
+    out.evidence = {
+      rootFilter, contentId, diaari, issued, validity, replacesText, replacesDiaari,
+      observedAt: new Date().toISOString(), responseTextSha256: await textDigest(html),
+      // A replacement reference is a candidate edge, not a fully fetched history.
+      coverage: "unverified",
+    };
+  } else await cachePutJson(key, out, 86400);
   return out;
 }
