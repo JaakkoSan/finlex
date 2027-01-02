@@ -527,15 +527,15 @@ function evidenceHtmlMarkup(html) {
 function pageVersionMeta(html, { strict = false, evidenceMarkup } = {}) {
   const meta = [];
   const pvStart = strict ? evidenceMarkup.versionStart : html.indexOf('<div class="page-version">');
-  let pvHtml = pvStart >= 0 ? html.slice(pvStart, pvStart + 6000) : "";
+  const markup = strict ? evidenceMarkup.markup : html;
+  let pvHtml = pvStart >= 0 ? markup.slice(pvStart, pvStart + 6000) : "";
   let pvEnd;
   if (strict) {
     // Older pages have a version notice and links but no summary marker.
     // Balance the actual version root's nested div tags within the same
     // budget; do not extend to an unrelated article or truncate the block.
-    // Tokenise all tags (including quoted attributes) before counting divs,
-    // ignore comments, and refuse raw-text elements rather than treat their
-    // contents as markup.
+    // In strict mode the earlier lexical pass has already masked inert
+    // blocks in the same character positions. Count only those visible tags.
     let depth = 0;
     pvEnd = -1;
     const tag = /<\/?[a-z][\w:-]*\b(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
@@ -561,9 +561,9 @@ function pageVersionMeta(html, { strict = false, evidenceMarkup } = {}) {
       else if (/^<\/div\b/i.test(m[0]) && --depth === 0) { pvEnd = i; break; }
     }
     if (pvStart < 0 || pvEnd <= 0)
-      throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu");
+      throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu tai lohko on katkaistu");
   } else pvEnd = pvHtml.search(/page-version__info--summary|<article/);
-  if (pvEnd > 0) pvHtml = strict ? evidenceMarkup.markup.slice(pvStart,pvStart+pvEnd) : pvHtml.slice(0, pvEnd);
+  if (pvEnd > 0) pvHtml = pvHtml.slice(0, pvEnd);
   for (const m of pvHtml.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/gi)) {
     const k = htmlText(m[1]);
     const v = htmlText(m[2]).replace(/\s+/g, " ");

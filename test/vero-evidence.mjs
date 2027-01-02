@@ -229,6 +229,16 @@ test("strict guide cannot derive metadata from inert HTML or pseudo-tags in attr
  fake(x.replace("</dl>",'<!-- <dt>Diaarinumero</dt><dd>VH/999/00.01.00/2026</dd> --><span data-note="<dt>Diaarinumero</dt><dd>VH/998/00.01.00/2026</dd>">TEST</span></dl>'));
  assert.equal((await veroGuide(url,opts)).evidence.diaari,"VH/101/00.01.00/2026");
 });
+test("strict version block uses the same active markup for boundary and metadata",async()=>{
+ const x=doc(101),url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/",opts={evidence:true,rootFilter:114,contentId:101};
+ // Normal inactive template markup must not change the surrounding version's extent.
+ const template='<template><div>TEST</div></div></template>';
+ fake(x.replace("</dl>",template+"</dl>"));
+ assert.equal((await veroGuide(url,opts)).evidence.diaari,"VH/101/00.01.00/2026");
+ // An active duplicate field anywhere in the real version block still fails.
+ fake(x.replace("</dl>",template+"<dt>Diaarinumero</dt><dd>VH/999/00.01.00/2026</dd></dl>"));
+ await assert.rejects(()=>veroGuide(url,opts));
+});
 test("strict guide identity requires an actual pageID tag outside inert content",async()=>{
  const x=doc(101),url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/",opts={evidence:true,rootFilter:114,contentId:101};
  const tag='<meta content="101" name="pageID">';
