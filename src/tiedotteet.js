@@ -470,7 +470,7 @@ function evidenceHtmlMarkup(html) {
   const tag = /<\/?([a-z][\w:-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
   const rawText = new Set(["script","style","textarea","title","xmp","iframe","noembed","noframes","plaintext"]);
   const inert = [];
-  const parts = [], htmlTags = [], metaTags = [];
+  const parts = [], htmlTags = [], metaTags = [], activeRawTextStarts = [];
   let pos = 0, versionStart = -1;
   const append = (from, to, hidden = false) => parts.push(hidden ? " ".repeat(to-from) : html.slice(from,to));
   while (pos < html.length) {
@@ -499,6 +499,7 @@ function evidenceHtmlMarkup(html) {
     const raw=m[0], name=m[1].toLowerCase(), closing=raw.startsWith("</");
     pos=tag.lastIndex;
     if (!closing && rawText.has(name)) {
+      if (!inert.length) activeRawTextStarts.push(i);
       if (name==="plaintext") { append(i,html.length,true);pos=html.length;break; }
       const close=new RegExp("</"+name+"\\s*>","ig"); close.lastIndex=pos;
       const end=close.exec(html);
@@ -520,7 +521,7 @@ function evidenceHtmlMarkup(html) {
     parts.push("<"+raw.slice(1,-1).replace(/[<>]/g," ")+">");
   }
   if(inert.length)throw veroEvidenceError("ohjesivun inertti rakenne katkaistu");
-  return {markup:parts.join(""),versionStart,htmlTags,metaTags};
+  return {markup:parts.join(""),versionStart,htmlTags,metaTags,activeRawTextStarts};
 }
 
 /** Ohjesivun versiotiedot (Antopäivä, Diaarinumero, Voimassaolo, Korvaa ohjeen ...) pareina [nimi, arvo]. */
@@ -562,6 +563,12 @@ function pageVersionMeta(html, { strict = false, evidenceMarkup } = {}) {
     }
     if (pvStart < 0 || pvEnd <= 0)
       throw veroEvidenceError("ohjesivun versiotiedon päättymisraja puuttuu tai lohko on katkaistu");
+    // Lexical masking preserves offsets but hides raw-text tags from the
+    // depth scanner. Active raw-text markup within the version root is
+    // still outside the evidence contract; inert templates and unrelated
+    // page scripts remain masked, not counted as metadata.
+    if (evidenceMarkup.activeRawTextStarts.some(i => i >= pvStart && i < pvStart + pvEnd))
+      throw veroEvidenceError("ohjesivun versiolohkon rakenne ei ole todennettavissa");
   } else pvEnd = pvHtml.search(/page-version__info--summary|<article/);
   if (pvEnd > 0) pvHtml = pvHtml.slice(0, pvEnd);
   for (const m of pvHtml.matchAll(/<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/gi)) {

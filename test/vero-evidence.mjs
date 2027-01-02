@@ -239,6 +239,18 @@ test("strict version block uses the same active markup for boundary and metadata
  fake(x.replace("</dl>",template+"<dt>Diaarinumero</dt><dd>VH/999/00.01.00/2026</dd></dl>"));
  await assert.rejects(()=>veroGuide(url,opts));
 });
+test("strict version block rejects active raw text while keeping unrelated markup inert",async()=>{
+ const x=doc(101),url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/",opts={evidence:true,rootFilter:114,contentId:101};
+ for (const tag of ["script","style","textarea","title"]) {
+  const block="<"+tag+">TEST</"+tag+">";
+  fake(x.replace("</dl>",block+"</dl>"));
+  await assert.rejects(()=>veroGuide(url,opts),/versiolohkon rakenne/);
+  fake(x.replace("</dl>","<template>"+block+"</template></dl>"));
+  assert.equal((await veroGuide(url,opts)).evidence.diaari,"VH/101/00.01.00/2026");
+ }
+ fake(x.replace("</dl></div>","</dl></div><script>TEST</script>"));
+ assert.equal((await veroGuide(url,opts)).evidence.diaari,"VH/101/00.01.00/2026");
+});
 test("strict guide identity requires an actual pageID tag outside inert content",async()=>{
  const x=doc(101),url="https://www.vero.fi/syventavat-vero-ohjeet/TEST/101/",opts={evidence:true,rootFilter:114,contentId:101};
  const tag='<meta content="101" name="pageID">';
